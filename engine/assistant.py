@@ -2029,19 +2029,31 @@ def main():
             wake_ring.append(bytes(data))
             audio_data = np.frombuffer(data, dtype=np.int16)
 
-            # Durante/tras TTS no evaluamos wake word (evita falsos positivos por eco).
-            if wake_word_suppressed():
-                continue
+            # A device (the ESP32 touch button) asked over MQTT. Checked before
+            # the cooldown: a button press can't be speaker echo.
+            wake_from_device = mqtt_bus.take_wake_request()
 
-            prediction = oww_model.predict(audio_data)
-            scores = list(prediction.values())
+            if not wake_from_device:
+                # Durante/tras TTS no evaluamos wake word (evita falsos positivos por eco).
+                if wake_word_suppressed():
+                    continue
 
-            if any(score >= WAKE_WORD_THRESHOLD for score in scores):
-                print("\n[Wake Detected!]")
-                publish_pipeline("listening", "Wake Detected")
-                initial_audio, strip_wake = capture_after_wake_word(
-                    mic_stream, wake_ring
-                )
+                prediction = oww_model.predict(audio_data)
+                scores = list(prediction.values())
+
+            if wake_from_device or any(score >= WAKE_WORD_THRESHOLD for score in scores):
+                if wake_from_device:
+                    print("\n[Wake requested over MQTT!]")
+                    publish_pipeline("listening", "Wake requested")
+                    # No wake phrase in the audio to strip: ack, then listen
+                    speak_wake_ack()
+                    initial_audio, strip_wake = None, False
+                else:
+                    print("\n[Wake Detected!]")
+                    publish_pipeline("listening", "Wake Detected")
+                    initial_audio, strip_wake = capture_after_wake_word(
+                        mic_stream, wake_ring
+                    )
                 wake_ring.clear()
 
                 run_conversation_session(
@@ -2056,6 +2068,8 @@ def main():
                 reset_wake_word_model()
                 suppress_wake_word(WAKE_COOLDOWN_SEC)
                 wake_ring.clear()
+                # Button presses during the session must not start another one
+                mqtt_bus.clear_wake_request()
                 print("\n=== KIMMI IDLE ===")
                 publish_pipeline("idle", "KIMMI IDLE")
                 drain_job_announcements(mic_stream)

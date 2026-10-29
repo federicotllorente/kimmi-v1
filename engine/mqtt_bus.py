@@ -39,10 +39,28 @@ class MqttBus:
         self._lock = threading.Lock()
         self._started = False
         self._stopping = False
+        # Set by the MQTT thread when a device asks Kimmi to start listening
+        self._wake_requested = threading.Event()
 
     @property
     def connected(self) -> bool:
         return self._connected.is_set()
+
+    @property
+    def wake_topic(self) -> str:
+        """Devices (e.g. the ESP32 touch button) publish here to wake Kimmi."""
+        return f"{self.prefix}/wake"
+
+    def take_wake_request(self) -> bool:
+        """True once per wake request received since the last call."""
+        if self._wake_requested.is_set():
+            self._wake_requested.clear()
+            return True
+        return False
+
+    def clear_wake_request(self) -> None:
+        """Drop requests that arrived while Kimmi was already busy."""
+        self._wake_requested.clear()
 
     def start(self) -> bool:
         """Connect and start the network loop. Returns True if start was attempted."""
@@ -59,6 +77,7 @@ class MqttBus:
         )
         client.on_connect = self._on_connect
         client.on_disconnect = self._on_disconnect
+        client.on_message = self._on_message
 
         self._client = client
         try:
@@ -270,6 +289,8 @@ class MqttBus:
         if rc == 0:
             self._connected.set()
             print(f"[MQTT]: connected to {self.host}:{self.port}", flush=True)
+            # Subscribe here, not in start(): runs again after every reconnect
+            client.subscribe(self.wake_topic, qos=1)
         else:
             self._connected.clear()
             print(f"[MQTT]: connect refused (rc={rc})", flush=True)
@@ -278,6 +299,19 @@ class MqttBus:
         self._connected.clear()
         if not self._stopping:
             print("[MQTT]: disconnected; reconnecting in background", flush=True)
+
+    def _on_message(self, client, userdata, message) -> None:
+        if message.topic != self.wake_topic:
+            return
+        # Retained wakes would fire again on every engine restart: ignore them
+        if message.retain:
+            return
+        try:
+            source = json.loads(message.payload or b"{}").get("source", "?")
+        except (ValueError, AttributeError):
+            source = "?"
+        print(f"[MQTT]: wake request from {source}", flush=True)
+        self._wake_requested.set()
 
 
 # Process-wide bus used by assistant.py

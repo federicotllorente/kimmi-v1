@@ -140,6 +140,10 @@ El desktop puede levantar Mosquitto y suscribirse a:
 - `kimmi/chat/intent` — `{intent, confidence?, reason, turn_id}`: qué decidió el router
 - `kimmi/tools/call` — `{call_id, name, arguments, status: running|done|error|cancelled, result, duration_ms?}`: tarjetas de tools (el mismo `call_id` actualiza la tarjeta)
 
+Y el engine se suscribe a:
+
+- `kimmi/wake` — `{source}` (no retenido): empieza a escuchar como si hubiera oído la wake word (botón táctil del ESP32 en `touch-screen-esp32-test`). Los mensajes retenidos se ignoran, y los que llegan durante una sesión se descartan.
+
 El engine publica desde [`mqtt_bus.py`](mqtt_bus.py). Al cerrar el desktop: MQTT → engine → Mosquitto **solo si** Kimmi lo spawneó (si el puerto ya estaba ocupado, no lo mata). Detalles en [`../desktop/README.md`](../desktop/README.md).
 
 ### Web search y jobs (Fase B)
