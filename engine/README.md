@@ -146,6 +146,18 @@ Y el engine se suscribe a:
 
 El engine publica desde [`mqtt_bus.py`](mqtt_bus.py). Al cerrar el desktop: MQTT → engine → Mosquitto **solo si** Kimmi lo spawneó (si el puerto ya estaba ocupado, no lo mata). Detalles en [`../desktop/README.md`](../desktop/README.md).
 
+### Voz en el dispositivo ESP32
+
+Con el dispositivo táctil de [`touch-screen-esp32-test`](../../touch-screen-esp32-test) conectado, la voz de Kimmi sale por **su altavoz** y el PC queda en silencio; si se desconecta o se apaga, Kimmi vuelve a los altavoces del PC sola, incluso a mitad de una conversación. Se decide para cada trozo de audio.
+
+- [`device_audio.py`](device_audio.py): servidor TCP (puerto **8765**) al que se conecta el ESP32, el `DeviceSink` que envía el audio a ritmo real (16 kHz, 16 bits, mono; la voz de Kokoro de 24 kHz se convierte con `scipy.signal.resample_poly`) y el `RoutedSink`, que elige entre el dispositivo y el `AudioSink` local. `assistant.py` solo cambia la línea donde crea `audio_sink`.
+- Protocolo: tramas `tipo (1) + longitud (2, big endian) + datos`. El dispositivo saluda con `HELLO` (versión + frecuencia, que debe ser 16000); el PC envía `AUDIO`, `CLEAR` (barge-in: el dispositivo corta con un fundido de 16 ms) y `PING`; los dos lados mandan un latido cada 2 s y cortan a los 6 s de silencio.
+- Variables: `KIMMI_DEVICE_AUDIO=0` desactiva el servidor; `KIMMI_DEVICE_AUDIO_PORT` cambia el puerto.
+- Hace falta una regla de firewall de entrada para el puerto (ver el README del dispositivo).
+- El micrófono sigue siendo el del PC.
+
+Pruebas: `python tests/test_device_audio.py` (51 comprobaciones con un ESP32 falso, sin audio ni modelos) y `python tests/play_on_device.py [archivo.wav]` para oír un sonido en el dispositivo sin arrancar Kimmi (parar antes el engine: comparten puerto).
+
 ### Web search y jobs (Fase B)
 
 1. Instala y arranca [SearXNG](https://docs.searxng.org/) en local (JSON API), p.ej. `http://127.0.0.1:8080`.

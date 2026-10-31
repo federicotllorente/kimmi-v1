@@ -27,6 +27,7 @@ from audio_out import (
     linear_resample,
 )
 from clip_cache import ClipCache, make_signature
+from device_audio import DeviceAudioLink, RoutedSink
 from locale_config import (
     LOCALES,
     Locale,
@@ -158,6 +159,11 @@ ENABLE_DEMO_JOBS = True  # run_demo_long_job for Phase B validation
 ENABLE_PARTIAL_STT = _env_flag("KIMMI_PARTIAL_STT", False)
 PARTIAL_STT_INTERVAL_MS = 800
 PARTIAL_STT_MIN_AUDIO_SEC = 0.8
+# Kimmi's voice on the ESP32 touch device (device_audio.py): while the device is
+# connected its speaker is used, otherwise the PC's. KIMMI_DEVICE_AUDIO=0 turns
+# the TCP server off.
+DEVICE_AUDIO_ENABLED = _env_flag("KIMMI_DEVICE_AUDIO", True)
+DEVICE_AUDIO_PORT = int(os.environ.get("KIMMI_DEVICE_AUDIO_PORT") or 8765)
 
 # Relleno hablado cuando el turno se va de tiempo. El umbral se mide desde el
 # corte del VAD, no desde el LLM: hoy un turno normal empieza a sonar entre 830
@@ -550,8 +556,15 @@ def _open_barge_in_stream():
     )
 
 
-audio_sink = AudioSink(
+_local_sink = AudioSink(
     sample_rate=DEFAULT_SAMPLE_RATE,
+    on_first_audio=lambda: perf.mark("ttfa"),
+)
+# Same interface as AudioSink: plays on the ESP32 when it is connected, on the
+# PC speakers when not (see device_audio.py)
+audio_sink = RoutedSink(
+    _local_sink,
+    DeviceAudioLink(port=DEVICE_AUDIO_PORT) if DEVICE_AUDIO_ENABLED else None,
     on_first_audio=lambda: perf.mark("ttfa"),
 )
 
