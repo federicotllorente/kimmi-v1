@@ -18,6 +18,7 @@ import ollama
 from openwakeword.model import Model
 from faster_whisper import WhisperModel
 
+import device
 import perf
 from audio_out import (
     DEFAULT_SAMPLE_RATE,
@@ -112,7 +113,7 @@ ALLOWED_DATA_ROOT = os.path.realpath("./")
 CURSOR_WORKSPACE = os.path.realpath("./")
 CURSOR_MODEL = "composer-2.5"
 
-PIPER_EXE = "proj-env/Scripts/piper"
+PIPER_EXE = "proj-env/Scripts/piper" if device.IS_WINDOWS else "proj-env/bin/piper"
 
 # TTS: "kokoro" o "piper" — cambia esta variable para probar uno u otro.
 # La voz, la velocidad y el idioma salen del locale activo.
@@ -246,6 +247,11 @@ def _load_kokoro():
     from kokoro_onnx import Kokoro
 
     print(f"Loading Kokoro TTS ({current_locale().tts_voice})...")
+    if not (os.path.isfile(KOKORO_MODEL) and os.path.isfile(KOKORO_VOICES)):
+        raise FileNotFoundError(
+            f"Kokoro model files missing: {KOKORO_MODEL} and {KOKORO_VOICES} "
+            "(see 'Modelos de voz Kokoro' in engine/README.md)."
+        )
     try:
         import onnxruntime as ort
 
@@ -255,12 +261,12 @@ def _load_kokoro():
         session = ort.InferenceSession(
             KOKORO_MODEL,
             sess_options=options,
-            providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
+            providers=device.tts_providers(),
         )
         engine = Kokoro.from_session(session, KOKORO_VOICES)
         providers = session.get_providers()
         print(f"  Kokoro providers: {providers}")
-        if "CUDAExecutionProvider" not in providers:
+        if providers == ["CPUExecutionProvider"] and device.cuda_available():
             print("  Kokoro running on CPU: synthesis will be ~4x slower.")
         return engine
     except Exception as exc:  # noqa: BLE001
@@ -288,14 +294,43 @@ tools_schema, available_tools = build_tools(
 # --- INICIALIZACIÓN DE COMPONENTES ---
 print("Loading wake word model...")
 # English phonetics, so these work in both languages; nothing to retrain.
+WAKEWORD_MODELS = [
+    "oww/kee_me.onnx",       # "Kimmi"
+    "oww/ghee_me.onnx",       # "Kimmi" (closer to the Spanish pronunciation)
+    "oww/hey_kee_me.onnx",   # "Hey Kimmi"
+    "oww/okay_kee_me.onnx",  # "OK Kimmi"
+    "oww/eigh_ghee_me.onnx", # "Ey Kimmi" (closer to the Spanish pronunciation)
+]
+# A checkout can lack a model (e.g. one that was never committed): load the rest
+# instead of failing at boot, and say which one is missing.
+_wakeword_present = [p for p in WAKEWORD_MODELS if os.path.isfile(p)]
+for _missing in sorted(set(WAKEWORD_MODELS) - set(_wakeword_present)):
+    print(f"  [Wake]: {_missing} not found; skipping it.")
+if not _wakeword_present:
+    raise FileNotFoundError("No wake word models found in oww/.")
+
+
+def _ensure_oww_feature_models() -> None:
+    """Download openWakeWord's shared feature models once per venv.
+
+    The pip package ships without melspectrogram/embedding models; every new
+    venv (a second machine, a rebuilt env) needs them before Model() loads.
+    """
+    import openwakeword
+    from openwakeword.utils import download_file
+
+    target = os.path.join(os.path.dirname(openwakeword.__file__), "resources", "models")
+    os.makedirs(target, exist_ok=True)
+    for feature in openwakeword.FEATURE_MODELS.values():
+        url = feature["download_url"].replace(".tflite", ".onnx")
+        if not os.path.isfile(os.path.join(target, url.rsplit("/", 1)[-1])):
+            print(f"  [Wake]: downloading {url.rsplit('/', 1)[-1]} (first run in this venv)...")
+            download_file(url, target)
+
+
+_ensure_oww_feature_models()
 oww_model = Model(
-    wakeword_models=[
-        "oww/kee_me.onnx",       # "Kimmi"
-        "oww/ghee_me.onnx",       # "Kimmi" (closer to the Spanish pronunciation)
-        "oww/hey_kee_me.onnx",   # "Hey Kimmi"
-        "oww/okay_kee_me.onnx",  # "OK Kimmi"
-        "oww/eigh_ghee_me.onnx", # "Ey Kimmi" (closer to the Spanish pronunciation)
-    ],
+    wakeword_models=_wakeword_present,
     inference_framework="onnx",
 )
 
@@ -316,17 +351,21 @@ barge_vad_model, _ = torch.hub.load(
 )
 
 print("Loading Faster-Whisper (STT)...")
-print(f"  Whisper model: {WHISPER_MODEL_SIZE} (beam={WHISPER_BEAM_SIZE})")
+STT_DEVICE, STT_COMPUTE_TYPE = device.stt_device()
+print(
+    f"  Whisper model: {WHISPER_MODEL_SIZE} (beam={WHISPER_BEAM_SIZE}, "
+    f"{STT_DEVICE}/{STT_COMPUTE_TYPE})"
+)
 whisper_model = WhisperModel(
     WHISPER_MODEL_SIZE,
-    device="cuda",
-    compute_type="float16",
+    device=STT_DEVICE,
+    compute_type=STT_COMPUTE_TYPE,
 )
 print(f"Loading Whisper language detector ({LANG_DETECT_MODEL_SIZE})...")
 lang_detect_model = WhisperModel(
     LANG_DETECT_MODEL_SIZE,
-    device="cuda",
-    compute_type="float16",
+    device=STT_DEVICE,
+    compute_type=STT_COMPUTE_TYPE,
 )
 # Shared with PartialSttWorker so rolling STT never races detect_language.
 _partial_stt_lock = threading.Lock()
@@ -1916,7 +1955,7 @@ def warmup() -> None:
     """Pay the one-off costs at boot instead of on the user's first turn.
 
     Covers the Ollama model load, the embedding model, Kokoro's first ONNX run
-    (which also initializes espeak) and Whisper's CUDA allocation.
+    (which also initializes espeak) and Whisper's first allocation (CUDA or CPU).
     """
     print("Warming up models...")
     loc = current_locale()

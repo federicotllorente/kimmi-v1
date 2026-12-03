@@ -7,9 +7,18 @@ Small always-on-top OpenGL window that visualizes the local voice pipeline.
 ## Setup
 
 ```powershell
+# Windows
 cd desktop
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+
+```bash
+# macOS
+cd desktop
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
@@ -17,9 +26,11 @@ pip install -r requirements.txt
 
 The desktop **starts Mosquitto** when the UI bus needs MQTT (`KIMMI_UI_BUS=dual` or `mqtt`), and **stops it on exit** if Kimmi spawned it.
 
-1. Install [Mosquitto](https://mosquitto.org/download/) for Windows.
-2. Ensure `mosquitto.exe` is on `PATH`, or set `KIMMI_MOSQUITTO_BIN` to the full path
-   (e.g. `C:\Program Files\mosquitto\mosquitto.exe`).
+1. Install [Mosquitto](https://mosquitto.org/download/): the Windows installer, or `brew install mosquitto` on macOS.
+2. Ensure `mosquitto` is on `PATH`, or set `KIMMI_MOSQUITTO_BIN` to the full path
+   (e.g. `C:\Program Files\mosquitto\mosquitto.exe`). The default install folders are also
+   checked: `C:\Program Files\mosquitto\` on Windows, `/opt/homebrew/sbin/` and `/usr/local/sbin/`
+   on macOS (Homebrew's `sbin` is usually not on `PATH`).
 3. Kimmi does **not** download Mosquitto; it only launches the binary.
 
 If port `1883` is already in use, Kimmi reuses that broker and will **not** kill it on exit.
@@ -29,10 +40,21 @@ If port `1883` is already in use, Kimmi reuses that broker and will **not** kill
 Requires `engine/proj-env`, Ollama, and models ready (same as running the engine alone). The HUD uses its own `.venv` for PySide6; the voice engine still runs under `engine/proj-env`.
 
 ```powershell
+# Windows
 cd desktop
 .\.venv\Scripts\Activate.ps1
 python app.py
 ```
+
+```bash
+# macOS
+cd desktop
+source .venv/bin/activate
+python app.py
+```
+
+On macOS the window does not keep its square shape while resizing yet (the lock uses
+Windows' `WM_SIZING`; see `engine/ROADMAP_3.md`, phase E), and toasts appear in Notification Center.
 
 Startup order: **Mosquitto → MQTT client → engine subprocess**.
 

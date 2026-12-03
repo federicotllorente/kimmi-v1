@@ -8,7 +8,10 @@ La UI habitual es el [desktop HUD](../desktop/README.md) (Mosquitto + MQTT + mot
 
 ## Instalación de dependencias
 
-Desde `engine/` (con el venv del proyecto):
+Desde `engine/`, con el venv del proyecto en `engine/proj-env` (el desktop arranca el
+engine con ese intérprete). Python 3.12.
+
+### Windows (GPU NVIDIA)
 
 Instala primero los builds CUDA de PyTorch (no vienen de PyPI):
 
@@ -27,6 +30,51 @@ Después:
 ```powershell
 python -m pip install -r requirements.txt
 ```
+
+### macOS (Apple Silicon)
+
+PyAudio necesita PortAudio, y el desktop usa Mosquitto:
+
+```bash
+brew install portaudio mosquitto
+```
+
+Venv con Python 3.12 (con [uv](https://docs.astral.sh/uv/), o con el Python que prefieras):
+
+```bash
+uv venv --python 3.12 proj-env
+source proj-env/bin/activate
+uv pip install torch==2.5.1 torchvision==0.20.1 torchaudio==2.5.1
+uv pip install -r requirements.txt
+```
+
+PyAudio no publica wheels para macOS y se compila al instalar. Si falla con
+`portaudio.h not found`, exporta antes `CFLAGS="-I/opt/homebrew/include"` y
+`LDFLAGS="-L/opt/homebrew/lib"`.
+
+`requirements.txt` elige `onnxruntime-gpu` en Windows y `onnxruntime` (CPU) en el resto.
+Whisper corre en CPU con `int8` (CTranslate2 no tiene backend Metal); ver
+[Dispositivos](#dispositivos-cpu--gpu).
+
+Permisos: la primera vez macOS pide acceso al **micrófono** para la app que lanza
+Kimmi (Terminal, iTerm, VS Code…). Si lo rechazaste: System Settings → Privacy &
+Security → Microphone.
+
+> `requirements.txt` está en UTF-8. En Windows PowerShell 5, `pip freeze > requirements.txt`
+> lo reescribe en UTF-16: edítalo a mano o usa `pip freeze | Out-File -Encoding utf8 requirements.txt`.
+
+### Dispositivos (CPU / GPU)
+
+`device.py` decide al arrancar (se imprime en el log):
+
+| Modelo | Con CUDA (Windows + NVIDIA) | Sin CUDA (macOS, etc.) |
+|--------|-----------------------------|------------------------|
+| Whisper (faster-whisper) | `cuda` / `float16` | `cpu` / `int8` |
+| Kokoro (onnxruntime) | `CUDAExecutionProvider` → CPU | CPU |
+
+Overrides: `KIMMI_STT_DEVICE` (`auto` / `cuda` / `cpu`), `KIMMI_STT_COMPUTE_TYPE`,
+`KIMMI_TTS_PROVIDERS` (lista separada por comas, p. ej.
+`CoreMLExecutionProvider,CPUExecutionProvider` para probar CoreML en macOS).
 
 ---
 
@@ -48,7 +96,8 @@ python -m pip install -r requirements.txt
 
 ## Requisitos
 
-- Windows (foco de ventanas y parte del portapapeles son Win32; el resto es portable)
+- Windows 11 o macOS (Apple Silicon). En macOS, `focus_window` aún no está implementado
+  y el portapapeles necesita `pyperclip` (ver ROADMAP_3, fase E)
 - Python 3.12+ con el venv del engine (`engine/proj-env`)
 - [Ollama](https://ollama.com) en marcha, con:
 
@@ -71,10 +120,14 @@ ollama pull nomic-embed-text
 - `CURSOR_API_KEY` — agente Cursor (`cursor-sdk` ya está en `requirements.txt`)
 - Micrófono y altavoces/auriculares
 
-Modelos de voz Kokoro esperados en:
+Modelos de voz Kokoro esperados en (no están en git; ver `.gitignore`):
 
 - `kokoro/kokoro-v1_0.onnx`
 - `kokoro/voices-v1_0.bin`
+
+Se descargan de los releases de [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx/releases) (`model-files-v1.0`: `kokoro-v1.0.onnx` y `voices-v1.0.bin`) y se renombran con `_` como arriba.
+
+Wake word: los modelos de `oww/*.onnx` que falten se omiten al arrancar (se avisa en el log).
 
 ---
 
@@ -85,7 +138,14 @@ Modelos de voz Kokoro esperados en:
 Desde `engine/`:
 
 ```powershell
+# Windows
 .\proj-env\Scripts\Activate.ps1
+python assistant.py
+```
+
+```bash
+# macOS
+source proj-env/bin/activate
 python assistant.py
 ```
 
