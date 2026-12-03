@@ -270,10 +270,7 @@ def _html_to_text(body: str) -> str:
 
 
 def _summarize(extract: str, llm_model: str, focus: str) -> str:
-    try:
-        import ollama
-    except ImportError:
-        return "Extracto (sin resumen; falta ollama):\n" + extract[:1200]
+    import llm
 
     prompt = (
         "Resume en español, en 5 a 8 líneas cortas, la documentación siguiente. "
@@ -284,17 +281,8 @@ def _summarize(extract: str, llm_model: str, focus: str) -> str:
     prompt += "\n---\n" + extract[:3000]
 
     try:
-        resp = ollama.chat(
-            model=llm_model,
-            messages=[{"role": "user", "content": prompt}],
-            keep_alive="24h",
-        )
-        content = (
-            resp.get("message", {}).get("content", "") if isinstance(resp, dict) else ""
-        )
-        if not content:
-            content = getattr(getattr(resp, "message", None), "content", "") or ""
-        content = str(content).strip()
+        resp = llm.chat([{"role": "user", "content": prompt}], model=llm_model)
+        content = resp.content.strip()
         if content:
             return content
     except Exception as e:

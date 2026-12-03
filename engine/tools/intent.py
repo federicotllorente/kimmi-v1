@@ -6,8 +6,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Set
 
-import ollama
-
+import llm
 from locale_config import LOCALES, current_locale
 
 # Intents válidos y tools asociadas (subconjunto del schema completo).
@@ -205,18 +204,14 @@ def classify_intent(
 
     messages.append({"role": "user", "content": user_text})
 
-    response = ollama.chat(
+    response = llm.chat(
+        messages,
         model=model,
-        messages=messages,
-        keep_alive="24h",
-        format=_CLASSIFY_FORMAT,
-        options={
-            "temperature": 0.1,
-            "num_predict": 120,  # Short JSON; a cut-off reply would fall back to clarify
-        },
+        json_schema=_CLASSIFY_FORMAT,
+        temperature=0.1,
+        max_tokens=120,  # Short JSON; a cut-off reply would fall back to clarify
     )
-    content = response.get("message", {}).get("content", "")
-    return parse_intent_json(content)
+    return parse_intent_json(response.content)
 
 
 def tool_names_for_intent(intent: str) -> List[str]:

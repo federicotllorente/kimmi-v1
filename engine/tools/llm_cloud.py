@@ -27,23 +27,16 @@ def fast_model() -> str:
 
 
 def ollama_chat(model: str, prompt: str, num_predict: int = 600) -> str:
+    """Local model through the llm layer. Empty string on any error."""
     try:
-        import ollama
-    except ImportError:
-        return ""
-    try:
-        resp = ollama.chat(
+        import llm
+
+        resp = llm.chat(
+            [{"role": "user", "content": prompt}],
             model=model,
-            messages=[{"role": "user", "content": prompt}],
-            keep_alive="24h",
-            options={"num_predict": num_predict},
+            max_tokens=num_predict,
         )
-        content = (
-            resp.get("message", {}).get("content", "") if isinstance(resp, dict) else ""
-        )
-        if not content:
-            content = getattr(getattr(resp, "message", None), "content", "") or ""
-        return str(content).strip()
+        return resp.content.strip()
     except Exception:  # noqa: BLE001
         return ""
 

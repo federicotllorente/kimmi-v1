@@ -14,12 +14,13 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pyaudio
 import torch
-import ollama
 from openwakeword.model import Model
 from faster_whisper import WhisperModel
 
 import device
+import llm
 import perf
+from llm import config as llm_config
 from audio_out import (
     DEFAULT_SAMPLE_RATE,
     AudioSink,
@@ -167,23 +168,10 @@ PARTIAL_STT_MIN_AUDIO_SEC = 0.8
 FILLER_ENABLED = True
 FILLER_AFTER_MS = 1200
 
-# One model for everything (intent, chat, tools). On an 8 GB GPU the 14B did not
-# fit (38% ran on CPU, ~40 s per tools turn) and loading it evicted the 3B.
-# The 7B (4.8 GB) runs 100% on the GPU and calls tools reliably.
-# Two names kept so each role can be changed independently later.
-FAST_MODEL = "qwen2.5:7b"
-LLM_MODEL = "qwen2.5:7b"
-
-# num_ctx explícito evita que Ollama redecida el contexto en cada request.
-# num_predict acota la respuesta: es voz, no un ensayo.
-# 4096 = Ollama's default, used by every call that sets no num_ctx (intent,
-# soft memory, docs, research). A different value would force a model reload.
-LLM_CHAT_OPTIONS = {
-    "num_ctx": 4096,
-    "num_predict": 96,
-    "temperature": 0.6,
-    "top_k": 20,
-}
+# Models per role and generation options live in llm/config.py.
+FAST_MODEL = llm_config.FAST_MODEL
+LLM_MODEL = llm_config.LLM_MODEL
+LLM_CHAT_OPTIONS = llm_config.LLM_CHAT_OPTIONS
 
 # STT: measured with tests/eval_stt.py (16 Kokoro phrases, ES + EN):
 #   medium: WER 9.5%,  215 ms, 1747 MB VRAM
@@ -865,7 +853,7 @@ def _enqueue_filler(phrase: str) -> bool:
     """Encola un relleno si de verdad hace falta. No imprime nada.
 
     Silencio deliberado: desktop/bridge.py ingiere caracteres tras [Kimmi]:
-    hasta el primer salto de línea, y stream_ollama_to_tts ya dejó esa línea
+    hasta el primer salto de línea, y stream_llm_to_tts ya dejó esa línea
     abierta. Un print desde aquí congelaría la onda el resto de la respuesta.
 
     Solo miramos audio *pendiente* del turno actual: ``has_emitted_audio``
@@ -1469,35 +1457,25 @@ def transcribe_for_turn(audio_bytes: bytes) -> Tuple[str, bool]:
 transcribe_with_locale_fallback = transcribe_for_turn
 
 
-def stream_ollama_to_tts(
-    messages,
-    model: str = FAST_MODEL,
-    tools=None,
-) -> str:
-    """Stream Ollama → TTS por chunks. Devuelve el texto completo.
+def stream_llm_to_tts(messages, model: str = FAST_MODEL) -> str:
+    """Stream LLM → TTS por chunks. Devuelve el texto completo.
 
     El print incremental del marker [Kimmi]: es contrato con desktop/bridge.py,
     que lo consume carácter a carácter para animar la onda.
     """
-    kwargs: Dict[str, Any] = {
-        "model": model,
-        "messages": messages,
-        "keep_alive": "24h",
-        "stream": True,
-        "options": dict(LLM_CHAT_OPTIONS),
-    }
-    if tools is not None:
-        kwargs["tools"] = tools
-
-    stream = ollama.chat(**kwargs)
+    chunks = llm.stream(
+        messages,
+        model=model,
+        temperature=LLM_CHAT_OPTIONS["temperature"],
+        max_tokens=LLM_CHAT_OPTIONS["num_predict"],
+        num_ctx=LLM_CHAT_OPTIONS["num_ctx"],
+        top_k=LLM_CHAT_OPTIONS["top_k"],
+    )
 
     print("[Kimmi]: ", end="", flush=True)
     full_text = ""
 
-    for chunk in stream:
-        content = chunk["message"].get("content") or ""
-        if not content:
-            continue
+    for content in chunks:
         perf.mark("llm_ttft")
         print(content, end="", flush=True)
         full_text += content
@@ -1560,7 +1538,7 @@ def _chat_reply(messages: List[Dict[str, Any]], model: str) -> str:
     speech.begin_turn(allow_barge_in=BARGE_IN_ENABLED)
     filler_timer = arm_filler()
     try:
-        final = stream_ollama_to_tts(messages, model=model)
+        final = stream_llm_to_tts(messages, model=model)
     finally:
         if filler_timer is not None:
             filler_timer.cancel()
@@ -1593,9 +1571,9 @@ def _run_tools_turn(
         if filler_timer is not None:
             filler_timer.cancel()
 
-    tool_calls = response["message"].get("tool_calls") or []
+    tool_calls = response.tool_calls
     if not tool_calls:
-        direct = (response["message"].get("content") or "").strip()
+        direct = response.content.strip()
         if direct:
             speak_text(direct)
             return direct
@@ -1607,13 +1585,8 @@ def _run_tools_turn(
             "only the first one runs."
         )
     tool_call = tool_calls[0]
-    fn_name = tool_call["function"]["name"]
-    fn_args = tool_call["function"].get("arguments") or {}
-    if isinstance(fn_args, str):
-        try:
-            fn_args = json.loads(fn_args)
-        except json.JSONDecodeError:
-            fn_args = {}
+    fn_name = tool_call.name
+    fn_args = tool_call.arguments
 
     call_id = f"{_chat_turn_id}-{fn_name}-{time.monotonic_ns()}"
 
@@ -1652,7 +1625,7 @@ def _run_tools_turn(
     if fn_name == "remember_fact" and str(tool_result).startswith("Recuerdo guardado"):
         mark_memory_written_this_turn()
 
-    messages.append(response["message"])
+    messages.append(response.message())
     messages.append({
         "role": "tool",
         "content": _truncate(str(tool_result)),
@@ -1961,26 +1934,16 @@ def warmup() -> None:
     loc = current_locale()
 
     try:
-        ollama.chat(
-            model=FAST_MODEL,
-            messages=[{"role": "user", "content": "hi"}],
-            keep_alive="24h",
-            options={"num_predict": 1, "num_ctx": LLM_CHAT_OPTIONS["num_ctx"]},
-        )
+        llm.warmup(FAST_MODEL, num_ctx=LLM_CHAT_OPTIONS["num_ctx"])
     except Exception as exc:  # noqa: BLE001
-        print(f"  [Warmup]: Ollama {FAST_MODEL} did not answer ({exc})")
+        print(f"  [Warmup]: LLM {FAST_MODEL} did not answer ({exc})")
 
     # Skip when both roles use the same model: it is already loaded.
     if ENABLE_TOOLS and LLM_MODEL != FAST_MODEL:
         try:
-            ollama.chat(
-                model=LLM_MODEL,
-                messages=[{"role": "user", "content": "hi"}],
-                keep_alive="24h",
-                options={"num_predict": 1, "num_ctx": LLM_CHAT_OPTIONS["num_ctx"]},
-            )
+            llm.warmup(LLM_MODEL, num_ctx=LLM_CHAT_OPTIONS["num_ctx"])
         except Exception as exc:  # noqa: BLE001
-            print(f"  [Warmup]: Ollama {LLM_MODEL} did not answer ({exc})")
+            print(f"  [Warmup]: LLM {LLM_MODEL} did not answer ({exc})")
 
     try:
         memory_db.warmup()
