@@ -5,8 +5,8 @@ Every chat call in the engine goes through here:
     from llm import chat, stream
     result = chat(messages, model=config.LLM_MODEL, tools=tools, temperature=0)
 
-The provider is picked from the model id. Phase A only has Ollama; later
-phases add Anthropic (``claude-*`` ids) and role-based switching.
+The provider is picked from the model id: ``claude-*`` goes to Anthropic
+(official SDK, key in ANTHROPIC_API_KEY), anything else to Ollama.
 Embeddings are not part of this layer: they stay on Ollama (tools/memory.py).
 """
 from __future__ import annotations
@@ -14,27 +14,35 @@ from __future__ import annotations
 from typing import Any, Dict, Iterator, List, Optional
 
 from llm import config
+from llm.anthropic_provider import AnthropicProvider, LLMUnavailableError
 from llm.ollama_provider import OllamaProvider
 from llm.types import ChatResult, Message, ToolCall, ToolSchema
 
 __all__ = [
     "ChatResult",
+    "LLMUnavailableError",
     "Message",
     "ToolCall",
     "ToolSchema",
     "chat",
     "config",
+    "is_claude",
     "provider_for",
     "stream",
     "warmup",
 ]
 
 _ollama = OllamaProvider()
+_anthropic = AnthropicProvider()
 
 
-def provider_for(model: str) -> OllamaProvider:
+def is_claude(model: str) -> bool:
+    return model.strip().lower().startswith("claude-")
+
+
+def provider_for(model: str):
     """The provider that serves this model id."""
-    return _ollama
+    return _anthropic if is_claude(model) else _ollama
 
 
 def chat(

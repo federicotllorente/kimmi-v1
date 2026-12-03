@@ -7,7 +7,7 @@ from typing import Any, Dict, Iterator, List, Optional
 import ollama
 
 from llm import config
-from llm.types import ChatResult, Message, ToolCall, ToolSchema
+from llm.types import ChatResult, Message, ToolCall, ToolSchema, public_message
 
 
 def _options(
@@ -67,7 +67,7 @@ class OllamaProvider:
     ) -> Any:
         kwargs: Dict[str, Any] = {
             "model": model,
-            "messages": messages,
+            "messages": [public_message(m) for m in messages],
             "keep_alive": config.OLLAMA_KEEP_ALIVE,
         }
         if stream:
@@ -108,6 +108,7 @@ class OllamaProvider:
             tool_calls=_tool_calls(message),
             provider=self.name,
             model=model,
+            stop_reason=str(_field(response, "done_reason") or ""),
         )
 
     def stream(

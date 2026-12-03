@@ -173,6 +173,11 @@ Para salir: `Ctrl+C` (o cierra el desktop: corta MQTT, engine y Mosquitto propio
 | Variable | Uso |
 |----------|-----|
 | `CURSOR_API_KEY` | Agente Cursor (`run_cursor_agent`) |
+| `KIMMI_LLM_FAST_MODEL` / `KIMMI_LLM_TOOLS_MODEL` | Modelo de chat/router y de tools (default `qwen2.5:7b`). Un id `claude-*` (p. ej. `claude-opus-5-5`) corre en Claude — ver `llm/` |
+| `ANTHROPIC_API_KEY` | Key de la API de Anthropic, necesaria para cualquier modelo `claude-*` |
+| `KIMMI_CLAUDE_MODEL` | Modelo Claude de los jobs de research (default `claude-opus-5-5`) |
+| `KIMMI_CLAUDE_EFFORT` | Effort de Claude: `low` (default, voz) / `medium` / `high` |
+| `KIMMI_CLAUDE_FALLBACKS` | `0` desactiva el fallback del servidor cuando Claude rechaza un pedido |
 | `KIMMI_VSCODE_PATH` / `KIMMI_CURSOR_PATH` / `KIMMI_BROWSER_PATH` / `KIMMI_TERMINAL_PATH` | Rutas a ejecutables si no están en el PATH |
 | `KIMMI_BROWSER_PROFILE_WORK` | Perfil del navegador para `profile=work` |
 | `KIMMI_WORKSPACE_ASSISTANT` | Sobrescribe el alias de workspace `assistant` |
