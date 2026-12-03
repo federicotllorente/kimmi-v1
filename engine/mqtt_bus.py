@@ -1,7 +1,8 @@
-"""MQTT control bus for Kimmi (pipeline state, notify, job stubs).
+"""MQTT control bus for Kimmi (pipeline state, notify, jobs, LLM selection).
 
 Transport only — no business logic. Safe if the broker is down: publishes
 become no-ops after a clear log, and the voice loop keeps running.
+Incoming topics (``subscribe``) call back on the paho network thread.
 """
 from __future__ import annotations
 
@@ -9,7 +10,7 @@ import json
 import os
 import threading
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 try:
     import paho.mqtt.client as mqtt
@@ -23,7 +24,7 @@ def _env(name: str, default: str) -> str:
 
 
 class MqttBus:
-    """Publisher for kimmi/{pipeline,notify,tts,jobs,chat,tools} topics."""
+    """Publisher for kimmi/{pipeline,notify,tts,jobs,chat,tools,llm} topics."""
 
     def __init__(
         self,
@@ -39,6 +40,8 @@ class MqttBus:
         self._lock = threading.Lock()
         self._started = False
         self._stopping = False
+        # topic -> callback(payload dict); re-subscribed on every (re)connect
+        self._handlers: Dict[str, Callable[[Dict[str, Any]], None]] = {}
 
     @property
     def connected(self) -> bool:
@@ -59,6 +62,7 @@ class MqttBus:
         )
         client.on_connect = self._on_connect
         client.on_disconnect = self._on_disconnect
+        client.on_message = self._on_message
 
         self._client = client
         try:
@@ -176,6 +180,22 @@ class MqttBus:
             payload["duration_ms"] = duration_ms
         self._publish(f"{self.prefix}/tools/call", payload, qos=1, retain=False)
 
+    # --- LLM selection (ROADMAP_3 phase C) ---
+
+    def publish_llm_state(self, state: Dict[str, Any]) -> None:
+        """Active provider, model per role, Claude availability (retained)."""
+        payload = dict(state)
+        payload["ts"] = time.time()
+        self._publish(f"{self.prefix}/llm/state", payload, qos=1, retain=True)
+
+    def subscribe(self, suffix: str, callback: Callable[[Dict[str, Any]], None]) -> None:
+        """Call ``callback(payload)`` for JSON messages on ``{prefix}/{suffix}``."""
+        topic = f"{self.prefix}/{suffix}"
+        self._handlers[topic] = callback
+        client = self._client
+        if client is not None and self.connected:
+            client.subscribe(topic, qos=1)
+
     # --- Job stubs (Phase B callers) ---
 
     def publish_job_queued(self, job_id: str, kind: str, title: str) -> None:
@@ -270,9 +290,27 @@ class MqttBus:
         if rc == 0:
             self._connected.set()
             print(f"[MQTT]: connected to {self.host}:{self.port}", flush=True)
+            for topic in list(self._handlers):
+                client.subscribe(topic, qos=1)
         else:
             self._connected.clear()
             print(f"[MQTT]: connect refused (rc={rc})", flush=True)
+
+    def _on_message(self, client, userdata, msg) -> None:
+        handler = self._handlers.get(msg.topic or "")
+        if handler is None:
+            return
+        try:
+            payload = json.loads(msg.payload.decode("utf-8"))
+        except Exception:  # noqa: BLE001
+            print(f"[MQTT]: ignoring non-JSON message on {msg.topic}", flush=True)
+            return
+        if not isinstance(payload, dict):
+            return
+        try:
+            handler(payload)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[MQTT]: handler for {msg.topic} failed ({exc})", flush=True)
 
     def _on_disconnect(self, client, userdata, flags, reason_code, properties=None) -> None:
         self._connected.clear()

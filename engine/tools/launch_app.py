@@ -1,8 +1,8 @@
-"""Lanza aplicaciones de la allowlist (VS Code, Cursor, navegador, terminal).
+"""Launch allowlisted applications (VS Code, Cursor, browser, terminal).
 
-Requiere: stdlib. Rutas opcionales vía KIMMI_VSCODE_PATH, KIMMI_CURSOR_PATH,
+Requires: stdlib. Optional paths via KIMMI_VSCODE_PATH, KIMMI_CURSOR_PATH,
 KIMMI_BROWSER_PATH, KIMMI_TERMINAL_PATH.
-Aliases de workspace y perfiles: ver tools.app_allowlist.
+Workspace aliases and profiles: see tools.app_allowlist.
 """
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import subprocess
 import time
 from urllib.parse import urlparse
 
+import platform_support
 from tools.app_allowlist import (
     browser_profile_args,
     get_app,
@@ -34,7 +35,7 @@ def launch_app(
     focus_after: bool = True,
     profile: str = "default",
 ) -> str:
-    """Abre una app permitida. `path` es proyecto/URL/alias según la app."""
+    """Open an allowed app. `path` is a project/URL/alias depending on the app."""
     app = get_app(app_id)
     if app is None:
         allowed = ", ".join(list_allowed_app_ids())
@@ -47,21 +48,22 @@ def launch_app(
             "Configura la variable de entorno correspondiente o instálalo."
         )
 
-    argv = list(cmd)
+    flags: list = []
     target = (path or "").strip()
     resolved_label = target
+    launch_target = ""
 
     if app.id == "browser":
         profile_flags = browser_profile_args(profile)
         if profile and profile.strip().lower() not in ("", "default", "work"):
             return "Perfil de navegador no permitido. Usa 'default' o 'work'."
-        argv.extend(profile_flags)
+        flags = profile_flags
 
     if target:
         if _is_http_url(target):
             if not app.accepts_url:
                 return f"{app.display_name} no acepta URLs."
-            argv.append(target)
+            launch_target = target
         else:
             if not app.accepts_path:
                 return f"{app.display_name} no acepta rutas de proyecto."
@@ -73,8 +75,10 @@ def launch_app(
             )
             if not os.path.exists(expanded):
                 return f"La ruta '{target}' no existe."
-            argv.append(expanded)
+            launch_target = expanded
             resolved_label = expanded
+
+    argv = platform_support.launch_argv(cmd, flags, launch_target)
 
     try:
         subprocess.Popen(

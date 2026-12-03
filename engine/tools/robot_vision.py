@@ -16,7 +16,7 @@ import time
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-import ollama
+import llm
 
 try:
     import paho.mqtt.client as mqtt
@@ -194,20 +194,20 @@ def _to_english(name: str, color: str, model: str) -> Tuple[str, str]:
         return _translation_cache[key]
 
     try:
-        response = ollama.chat(
-            model=model,
-            messages=[
+        response = llm.chat(
+            [
                 {"role": "system", "content": _TRANSLATE_SYSTEM},
                 {
                     "role": "user",
                     "content": json.dumps({"name": name, "color": color}, ensure_ascii=False),
                 },
             ],
-            format=_TRANSLATE_FORMAT,
-            keep_alive="24h",
-            options={"num_ctx": 4096, "temperature": 0},
+            model=model,
+            json_schema=_TRANSLATE_FORMAT,
+            num_ctx=4096,
+            temperature=0,
         )
-        data = json.loads(response["message"]["content"])
+        data = json.loads(response.content)
         translated = (
             str(data.get("name") or name).strip().lower(),
             str(data.get("color") or "").strip().lower(),

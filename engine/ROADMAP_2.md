@@ -1,104 +1,104 @@
-# Kimmi — Roadmap 2: Internet tools, jobs en background y bus de eventos
+# Kimmi — Roadmap 2: Internet tools, background jobs and event bus
 
-> Documento de contexto para planificar e implementar por fases.
-> No es un plan de ejecución: es la fuente de verdad para redactar planes
-> (CreatePlan) **una fase a la vez**.
+> Context document for planning and implementing in phases.
+> It is not an execution plan: it is the source of truth for drafting plans
+> (CreatePlan) **one phase at a time**.
 >
-> Relacionado: [`ROADMAP.md`](ROADMAP.md) (i18n + latencia de voz). Este archivo
-> cubre capacidades nuevas de producto: red, búsqueda, jobs largos, MQTT, toasts.
+> Related: [`ROADMAP.md`](ROADMAP.md) (i18n + voice latency). This file
+> covers new product capabilities: network, search, long jobs, MQTT, toasts.
 >
-> Última actualización: 2026-08-10
+> Last updated: 2026-08-10
 
 ---
 
-## 0. Opinión sobre el approach (decisión tomada)
+## 0. Opinion on the approach (decision made)
 
-### Propuesta del usuario (aprobada)
+### User's proposal (approved)
 
-1. **MQTT** como bus de eventos, sustituyendo la lógica de markers stdout → desktop.
-2. Toasts de Windows en la app desktop, alimentados por MQTT.
-3. Adaptar desktop a MQTT.
-4. Después: conectividad + `web_search` (SearXNG) + prompt anti-alucinación +
-   framework de jobs + aviso al terminar + “¿te leo el resultado?”.
-5. Tool **Research agent**.
-6. Tool **Scraping / análisis de competencia**.
+1. **MQTT** as the event bus, replacing the stdout markers → desktop logic.
+2. Windows toasts in the desktop app, fed by MQTT.
+3. Adapt the desktop to MQTT.
+4. Then: connectivity + `web_search` (SearXNG) + anti-hallucination prompt +
+   jobs framework + notification on completion + "shall I read you the result?".
+5. **Research agent** tool.
+6. **Scraping / competition analysis** tool.
 
-### Por qué MQTT tiene sentido aquí
+### Why MQTT makes sense here
 
-Hoy el contrato engine↔desktop es **texto en stdout** parseado en
+Today the engine↔desktop contract is **text on stdout** parsed in
 [`../desktop/bridge.py`](../desktop/bridge.py) (`parse_engine_line`, markers
-tipo `KIMMI READY`, `[Wake Detected`, `[Kimmi]:`, etc.). Funciona para el HUD
-de la onda, pero:
+such as `KIMMI READY`, `[Wake Detected`, `[Kimmi]:`, etc.). It works for the wave
+HUD, but:
 
-- Es frágil (un print de debug puede confundir estados).
-- No escala a varios consumidores (otra UI, IoT, scripts, móvil).
-- No modela bien eventos tipados (`job.done`, `job.failed`, `notify`).
-- Mezcla logs humanos con protocolo de control.
+- It is fragile (a debug print can confuse states).
+- It doesn't scale to several consumers (another UI, IoT, scripts, mobile).
+- It doesn't model typed events well (`job.done`, `job.failed`, `notify`).
+- It mixes human logs with the control protocol.
 
-MQTT aporta:
+MQTT brings:
 
-- Topics tipados y varios suscriptores sin acoplar al proceso del engine.
-- Retained messages / QoS si hace falta (p.ej. último estado del pipeline).
-- Encaje natural con domótica / sensores / “implementaciones futuras”.
-- El toast de Windows y la voz pueden reaccionar al **mismo** evento
-  `kimmi/jobs/{id}/done` sin duplicar lógica.
+- Typed topics and several subscribers without coupling to the engine process.
+- Retained messages / QoS if needed (e.g. the last pipeline state).
+- A natural fit with home automation / sensors / "future implementations".
+- The Windows toast and the voice can react to the **same** event
+  `kimmi/jobs/{id}/done` without duplicating logic.
 
-### Matices importantes (no negociables en el diseño)
+### Important constraints (non-negotiable in the design)
 
-1. **No borrar stdout del todo en la fase 1.** El subprocess seguirá imprimiendo
-   logs para depuración humana. Lo que se **sustituye** es el *contrato de
-   control* (estados del HUD + eventos de jobs). Durante una ventana corta de
-   migración, el bridge puede aceptar ambos; el objetivo final es MQTT-only
-   para control.
-2. **Broker local.** El desktop **spawnea** Mosquitto al abrir y lo **detiene** al cerrar si es su hijo (`MosquittoSupervisor`). Si `1883` ya está ocupado, reutiliza el broker existente y no lo mata. Variables: `KIMMI_MQTT_HOST`, `KIMMI_MQTT_PORT`, `KIMMI_MQTT_PREFIX` (default `kimmi`), `KIMMI_MOSQUITTO_BIN`.
-3. **El engine sigue siendo subprocess del desktop.** MQTT no reemplaza el
-   spawn del proceso; reemplaza el parseo de stdout como bus de UI/eventos.
-4. **Si el broker no está, degradar con claridad:** HUD en `error` /
-   mensaje “MQTT unavailable”, no silenciar fallos.
-5. **Lifecycle / shutdown limpio (obligatorio en todas las fases).** Ver §0.1.
+1. **Don't remove stdout entirely in phase 1.** The subprocess will keep printing
+   logs for human debugging. What is **replaced** is the *control
+   contract* (HUD states + job events). During a short migration
+   window, the bridge may accept both; the final goal is MQTT-only
+   for control.
+2. **Local broker.** The desktop **spawns** Mosquitto on open and **stops** it on close if it is its child (`MosquittoSupervisor`). If `1883` is already taken, it reuses the existing broker and doesn't kill it. Variables: `KIMMI_MQTT_HOST`, `KIMMI_MQTT_PORT`, `KIMMI_MQTT_PREFIX` (default `kimmi`), `KIMMI_MOSQUITTO_BIN`.
+3. **The engine is still a subprocess of the desktop.** MQTT doesn't replace
+   spawning the process; it replaces stdout parsing as the UI/event bus.
+4. **If the broker isn't there, degrade clearly:** HUD in `error` /
+   "MQTT unavailable" message, don't silence failures.
+5. **Clean lifecycle / shutdown (mandatory in every phase).** See §0.1.
 
-### Asunciones confirmadas por el usuario
+### Assumptions confirmed by the user
 
-| Tema | Decisión |
+| Topic | Decision |
 |------|----------|
-| SearXNG | URL local, default `http://127.0.0.1:8080`, override `KIMMI_SEARXNG_URL`. Documentar; no empaquetar Docker de SearXNG en la primera entrega salvo plan aparte. |
-| Claude / ChatGPT | Solo si existen `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`. Si faltan, Kimmi lo dice por voz. |
-| Aviso al terminar job | Toast Windows **y** frase hablada (“ya está listo; ¿querés que te lo lea?”), sin cortar una respuesta TTS en curso (esperar hueco / fin de frase). |
-| Scraping competencia | Búsqueda + pocas URLs públicas + resumen LLM. **No** crawler agresivo ni evasión de anti-bot. |
-| Modelos de pago | Opcionales; el default es local (Ollama + SearXNG). Kimmi **pregunta** explícitamente: ¿lo busco yo (local) o uso Claude/ChatGPT? |
-| Sin internet | Error controlado `{"error": "no_internet"}`; el system prompt prohíbe inventar resultados. |
-| Shutdown | Al cerrar la app desktop o detener el engine: **todos** los procesos hijos, threads de red, clientes MQTT y puertos/sockets abiertos por Kimmi se detienen o cierran. Nada queda huérfano. |
-| Mosquitto | El **desktop spawnea** Mosquitto al abrir y lo **detiene** al cerrar si es hijo suyo. Si el puerto ya estaba ocupado por un broker de sistema, lo reutiliza y **no** lo mata al salir. Mosquitto debe estar instalado (PATH o `KIMMI_MOSQUITTO_BIN`); Kimmi no lo descarga. |
+| SearXNG | Local URL, default `http://127.0.0.1:8080`, override `KIMMI_SEARXNG_URL`. Document it; don't package a SearXNG Docker setup in the first delivery unless there's a separate plan. |
+| Claude / ChatGPT | Only if `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` exist. If they are missing, Kimmi says so by voice. |
+| Notification on job completion | Windows toast **and** a spoken sentence ("it's ready; do you want me to read it?"), without cutting off a TTS reply in progress (wait for a gap / end of sentence). |
+| Competition scraping | Search + a few public URLs + LLM summary. **No** aggressive crawler or anti-bot evasion. |
+| Paid models | Optional; the default is local (Ollama + SearXNG). Kimmi explicitly **asks**: shall I search myself (local) or use Claude/ChatGPT? |
+| No internet | Controlled error `{"error": "no_internet"}`; the system prompt forbids making up results. |
+| Shutdown | When the desktop app closes or the engine stops: **all** child processes, network threads, MQTT clients and ports/sockets opened by Kimmi are stopped or closed. Nothing is left orphaned. |
+| Mosquitto | The **desktop spawns** Mosquitto on open and **stops** it on close if it is its child. If the port was already taken by a system broker, it reuses it and does **not** kill it on exit. Mosquitto must be installed (PATH or `KIMMI_MOSQUITTO_BIN`); Kimmi doesn't download it. |
 
-### 0.1 Lifecycle: cierre limpio (regla transversal)
+### 0.1 Lifecycle: clean shutdown (cross-cutting rule)
 
-Cualquier plan/implementación de las fases A–D debe incluir shutdown explícito.
-No es “nice-to-have”: es criterio de aceptación.
+Any plan/implementation of phases A–D must include an explicit shutdown.
+It is not a "nice-to-have": it is an acceptance criterion.
 
-**Cuándo se dispara**
+**When it fires**
 
-1. Usuario cierra la ventana desktop (`closeEvent`) / sale de la app.
-2. `EngineBridge.stop()` / terminate del subprocess del engine.
-3. `KeyboardInterrupt` / salida normal de `assistant.py` (`finally`).
-4. Crash controlado: best-effort cleanup en `atexit` / `try/finally`.
+1. The user closes the desktop window (`closeEvent`) / quits the app.
+2. `EngineBridge.stop()` / terminate of the engine subprocess.
+3. `KeyboardInterrupt` / normal exit of `assistant.py` (`finally`).
+4. Controlled crash: best-effort cleanup in `atexit` / `try/finally`.
 
-**Qué hay que cerrar (checklist de diseño)**
+**What has to be closed (design checklist)**
 
-| Recurso | Quién lo posee | Al cerrar |
+| Resource | Who owns it | On close |
 |---------|----------------|-----------|
-| Subprocess `assistant.py` | Desktop bridge | `terminate` → wait corto → `kill` si hace falta (ya existe patrón; no regresar) |
-| Cliente MQTT engine | Engine `mqtt_bus` | `loop_stop` + `disconnect` + join del thread de red |
-| Cliente MQTT desktop | Desktop listener | Igual: disconnect + stop thread antes de destruir Qt |
-| Mic / PyAudio / OutputStream TTS | Engine | `stop_stream` / `close` / `terminate` (ya en `finally`; no romperlo) |
-| Job workers (ThreadPool / threads) | `JobManager` | `shutdown(wait=False)` o cancel + flag `stopping`; no aceptar jobs nuevos; no dejar threads non-daemon colgados |
-| HTTP en vuelo (SearXNG, fetch URLs, APIs cloud) | Workers / tools | Timeouts ya existentes; al shutdown, no reintentar; threads daemon o interrumpibles |
-| Sockets locales abiertos por Kimmi | Quien escuche | Close explícito |
-| Broker Mosquitto | Desktop `MosquittoSupervisor` | Si `owned=True` (Kimmi lo spawneó): terminate/kill en `closeEvent`. Si el puerto ya tenía un broker externo (`owned=False`): **no** matarlo. |
-| SearXNG / Ollama | **Externos** (no spawneados por Kimmi en el diseño base) | Kimmi **no** los mata al salir. Si en el futuro Kimmi **arranca** alguno como hijo, entonces **sí** debe pararlo en el mismo teardown. |
+| `assistant.py` subprocess | Desktop bridge | `terminate` → short wait → `kill` if needed (the pattern already exists; don't regress it) |
+| Engine MQTT client | Engine `mqtt_bus` | `loop_stop` + `disconnect` + join of the network thread |
+| Desktop MQTT client | Desktop listener | Same: disconnect + stop the thread before destroying Qt |
+| Mic / PyAudio / TTS OutputStream | Engine | `stop_stream` / `close` / `terminate` (already in `finally`; don't break it) |
+| Job workers (ThreadPool / threads) | `JobManager` | `shutdown(wait=False)` or cancel + `stopping` flag; accept no new jobs; leave no non-daemon threads hanging |
+| In-flight HTTP (SearXNG, URL fetches, cloud APIs) | Workers / tools | Existing timeouts; on shutdown, don't retry; daemon or interruptible threads |
+| Local sockets opened by Kimmi | Whoever listens | Explicit close |
+| Mosquitto broker | Desktop `MosquittoSupervisor` | If `owned=True` (Kimmi spawned it): terminate/kill in `closeEvent`. If the port already had an external broker (`owned=False`): do **not** kill it. |
+| SearXNG / Ollama | **External** (not spawned by Kimmi in the base design) | Kimmi does **not** kill them on exit. If in the future Kimmi **starts** one as a child, then it **must** stop it in the same teardown. |
 
-**Regla de oro:** si Kimmi (desktop o engine) **abre** un puerto, **crea** un proceso hijo o **arranca** un thread de larga duración, el path de cierre debe **revertirlo**. Servicios que el usuario levantó a mano (SearXNG, Ollama, o un Mosquitto de sistema ya escuchando) no se matan; el Mosquitto **hijo** del desktop sí.
+**Golden rule:** if Kimmi (desktop or engine) **opens** a port, **creates** a child process or **starts** a long-running thread, the shutdown path must **undo** it. Services the user started by hand (SearXNG, Ollama, or a system Mosquitto already listening) aren't killed; the desktop's **child** Mosquitto is.
 
-**Contrato desktop → engine**
+**Desktop → engine contract**
 
 ```text
 closeEvent / quit
@@ -108,92 +108,92 @@ closeEvent / quit
         job_manager.shutdown()
         mqtt_bus.disconnect()
         audio/mic cleanup
-  → mosquitto_supervisor.stop()  # solo si owned
+  → mosquitto_supervisor.stop()  # only if owned
   → tray/icon hide
 ```
 
-**Criterio de prueba manual (todas las fases)**
+**Manual test criteria (every phase)**
 
-- [ ] Tras cerrar la app: no queda `python … assistant.py` en el Administrador de tareas.
-- [ ] No quedan conexiones MQTT de Kimmi al broker; si Kimmi spawneó Mosquitto, ese proceso tampoco queda.
-- [ ] Con un job en curso: al cerrar, el worker no sigue escribiendo a disco de forma indefinida (se corta o termina el chunk actual y sale).
-- [ ] Reabrir la app arranca limpio (sin “address already in use” por un Mosquitto hijo huérfano).
+- [ ] After closing the app: no `python … assistant.py` is left in Task Manager.
+- [ ] No Kimmi MQTT connections are left on the broker; if Kimmi spawned Mosquitto, that process isn't left either.
+- [ ] With a job running: on close, the worker doesn't keep writing to disk indefinitely (it stops or finishes the current chunk and exits).
+- [ ] Reopening the app starts clean (no "address already in use" from an orphaned child Mosquitto).
 ---
 
-## 1. Objetivo de producto
+## 1. Product goal
 
-Kimmi debe poder:
+Kimmi must be able to:
 
-1. Saber si hay **internet** antes de tools de red.
-2. **Buscar en la web** (SearXNG) y responder con hechos, sin alucinar si falla la red.
-3. Lanzar tareas **largas** (research, competencia) en **background** mientras
-   sigue conversando.
-4. Al terminar: **toast de Windows** + aviso por voz + pregunta
-   “¿te leo el resultado?”.
-5. Ofrecer backend de investigación **local** vs **Claude/ChatGPT** (si están
-   configurados).
-6. Comunicar estado UI/jobs por **MQTT**, no por markers stdout.
+1. Know whether there is **internet** before network tools.
+2. **Search the web** (SearXNG) and answer with facts, without hallucinating if the network fails.
+3. Launch **long** tasks (research, competition) in the **background** while
+   it keeps talking.
+4. When done: **Windows toast** + voice notification + the question
+   "shall I read you the result?".
+5. Offer a **local** vs **Claude/ChatGPT** research backend (if they are
+   configured).
+6. Communicate UI/job state over **MQTT**, not through stdout markers.
 
 ---
 
-## 2. Estado actual del sistema (baseline 2026-08-10)
+## 2. Current state of the system (baseline 2026-08-10)
 
-### 2.1 Pipeline de voz
+### 2.1 Voice pipeline
 
-Ver [`ROADMAP.md`](ROADMAP.md) §2. Resumen: wake word (openWakeWord) → VAD →
-Whisper → (opcional intent/tools) → Ollama → Kokoro TTS. Flags típicos:
+See [`ROADMAP.md`](ROADMAP.md) §2. Summary: wake word (openWakeWord) → VAD →
+Whisper → (optional intent/tools) → Ollama → Kokoro TTS. Typical flags:
 
-- `ENABLE_TOOLS` — a menudo `False` en el camino caliente; **hay que activarlo**
-  para estas features (o un flag más fino `ENABLE_WEB_TOOLS`).
-- `ENABLE_INTENT_ROUTER` — opcional; si está off, el modelo ve todos los schemas.
+- `ENABLE_TOOLS` — often `False` on the hot path; **it must be turned on**
+  for these features (or a finer flag `ENABLE_WEB_TOOLS`).
+- `ENABLE_INTENT_ROUTER` — optional; if off, the model sees all the schemas.
 
-### 2.2 Tools hoy
+### 2.2 Tools today
 
-Registro central: [`tools/registry.py`](tools/registry.py)
+Central registry: [`tools/registry.py`](tools/registry.py)
 (`build_tools`, `build_system_prompt`).
 
-| Tool | Red | Sync | Notas |
+| Tool | Network | Sync | Notes |
 |------|-----|------|--------|
-| `fetch_web_docs` | Sí (allowlist hosts) | Sync, timeout 15s | Docs oficiales, no búsqueda general |
-| `run_cursor_agent` | Sí (API Cursor) | Sync, bloquea turno | Ya es “largo” pero **bloquea** la conversación |
-| Resto (files, docker, clipboard, …) | No / local | Sync | — |
+| `fetch_web_docs` | Yes (host allowlist) | Sync, 15s timeout | Official docs, not general search |
+| `run_cursor_agent` | Yes (Cursor API) | Sync, blocks the turn | Already "long" but it **blocks** the conversation |
+| The rest (files, docker, clipboard, …) | No / local | Sync | — |
 
-**No existe:** `web_search`, probe de conectividad, job queue, research agent,
+**Doesn't exist:** `web_search`, connectivity probe, job queue, research agent,
 competitive scrape, MQTT client, toasts.
 
-### 2.3 Confirmaciones
+### 2.3 Confirmations
 
-En [`tools/intent.py`](tools/intent.py) + `_confirm_action` en `assistant.py`:
-sí/no por voz **antes** de ejecutar side-effects. Las tools de research deberán
-usar un patrón distinto:
+In [`tools/intent.py`](tools/intent.py) + `_confirm_action` in `assistant.py`:
+yes/no by voice **before** running side effects. The research tools will have to
+use a different pattern:
 
-- Confirmación **previa** de “¿local o cloud?” (y posiblemente “¿arranco el job?”).
-- Confirmación **posterior** de “¿te leo el resultado?” (cuando el job ya terminó).
+- **Prior** confirmation of "local or cloud?" (and possibly "shall I start the job?").
+- **Later** confirmation of "shall I read you the result?" (once the job has finished).
 
 ### 2.4 Desktop
 
-- [`../desktop/app.py`](../desktop/app.py) — ventana 200×200 always-on-top, PySide6.
-- [`../desktop/bridge.py`](../desktop/bridge.py) — `Popen` del engine + parseo stdout.
-- **Sin** `QSystemTrayIcon`, **sin** toasts, **sin** MQTT.
-- Backend FastAPI/WS (`../backend/`) está **deprecated**; no basar el diseño nuevo ahí.
+- [`../desktop/app.py`](../desktop/app.py) — 200×200 always-on-top window, PySide6.
+- [`../desktop/bridge.py`](../desktop/bridge.py) — `Popen` of the engine + stdout parsing.
+- **No** `QSystemTrayIcon`, **no** toasts, **no** MQTT.
+- The FastAPI/WS backend (`../backend/`) is **deprecated**; don't base the new design on it.
 
-### 2.5 Concurrencia actual
+### 2.5 Current concurrency
 
-Solo threads locales (TTS, barge-in, clip priming). **No** hay cola de jobs,
-job IDs, ni “seguir hablando mientras corre una tool”.
+Only local threads (TTS, barge-in, clip priming). There is **no** job queue,
+no job IDs, and no "keep talking while a tool runs".
 
-### 2.6 Prompt de disciplina de tools (punto de extensión)
+### 2.6 Tool discipline prompt (extension point)
 
-`build_system_prompt` hoy dice: no inventar resultados de tools; una tool por
-turno; etc. Hay que **añadir** reglas explícitas para:
+`build_system_prompt` says today: don't make up tool results; one tool per
+turn; etc. Explicit rules must be **added** for:
 
 - `error: no_internet` / `searxng_unavailable` / `provider_not_configured`
-- Jobs en background (no fingir que ya tenés el resumen)
-- Oferta local vs cloud
+- Background jobs (don't pretend you already have the summary)
+- Local vs cloud offer
 
 ---
 
-## 3. Arquitectura objetivo
+## 3. Target architecture
 
 ```mermaid
 flowchart LR
@@ -231,32 +231,32 @@ flowchart LR
   Tools --> SearXNG
 ```
 
-### 3.1 Topics MQTT propuestos (contrato)
+### 3.1 Proposed MQTT topics (contract)
 
-Prefijo: `kimmi` (configurable).
+Prefix: `kimmi` (configurable).
 
-| Topic | Dirección | Payload (JSON) | Uso |
+| Topic | Direction | Payload (JSON) | Use |
 |-------|-----------|----------------|-----|
 | `kimmi/pipeline/state` | engine → | `{state, message, ts}` | HUD: idle/listening/processing/responding/error/starting |
-| `kimmi/pipeline/amplitude` | engine → | `{amplitude, ts}` | Onda (si se publica; puede quedar local al desktop si no hace falta) |
-| `kimmi/tts/active` | engine → | `{active: bool}` | Desktop/otros saben si está hablando |
-| `kimmi/jobs/queued` | engine → | `{job_id, kind, title, ts}` | Opcional UI |
-| `kimmi/jobs/progress` | engine → | `{job_id, pct?, stage, ts}` | Feedback opcional |
-| `kimmi/jobs/done` | engine → | `{job_id, kind, title, ok, summary_path?, error?, ts}` | Toast + cola de aviso por voz |
-| `kimmi/jobs/failed` | engine → | igual que done con `ok:false` | Toast de error |
-| `kimmi/notify` | engine → | `{title, body, level, job_id?}` | Toast genérico |
-| `kimmi/desktop/ack` | desktop → | `{event_id, action}` | Futuro (click en toast); no bloquea fase 1–2 |
+| `kimmi/pipeline/amplitude` | engine → | `{amplitude, ts}` | Wave (if published; it can stay local to the desktop if not needed) |
+| `kimmi/tts/active` | engine → | `{active: bool}` | Desktop/others know whether it is speaking |
+| `kimmi/jobs/queued` | engine → | `{job_id, kind, title, ts}` | Optional UI |
+| `kimmi/jobs/progress` | engine → | `{job_id, pct?, stage, ts}` | Optional feedback |
+| `kimmi/jobs/done` | engine → | `{job_id, kind, title, ok, summary_path?, error?, ts}` | Toast + voice notification queue |
+| `kimmi/jobs/failed` | engine → | same as done with `ok:false` | Error toast |
+| `kimmi/notify` | engine → | `{title, body, level, job_id?}` | Generic toast |
+| `kimmi/desktop/ack` | desktop → | `{event_id, action}` | Future (click on toast); doesn't block phases 1–2 |
 
-Estados `pipeline/state` deben mapear 1:1 a los actuales del HUD:
+`pipeline/state` states must map 1:1 to the HUD's current ones:
 `starting | idle | listening | processing | responding | error`.
 
-### 3.2 Modelo de jobs
+### 3.2 Job model
 
 ```text
 Job = {
   id: uuid,
   kind: "research" | "competition" | "web_search_batch" | ...,
-  title: str,           # corto para toast/voz
+  title: str,           # short, for toast/voice
   status: queued|running|done|failed|cancelled,
   provider: "local" | "claude" | "chatgpt",
   created_at, started_at, finished_at,
@@ -266,168 +266,168 @@ Job = {
 }
 ```
 
-- Persistencia mínima: JSON en `{ALLOWED_DATA_ROOT}/.kimmi_cache/jobs/`.
-- Ejecución: `threading.Thread` o `concurrent.futures.ThreadPoolExecutor`
-  (1–2 workers al inicio; suficiente en PC local).
-- El voice loop **nunca** espera al worker: la tool de “start” retorna al LLM
-  en &lt;1s con `{job_id, status: "queued", message: "..."}`.
-- Al completar: publicar MQTT `jobs/done` + encolar aviso hablado en el engine
-  (`pending_job_announcements` que el session loop drena cuando no hay TTS activo
-  y, si hace falta, tras wake / hueco de sesión).
+- Minimal persistence: JSON in `{ALLOWED_DATA_ROOT}/.kimmi_cache/jobs/`.
+- Execution: `threading.Thread` or `concurrent.futures.ThreadPoolExecutor`
+  (1–2 workers to start with; enough on a local PC).
+- The voice loop **never** waits for the worker: the "start" tool returns to the LLM
+  in &lt;1s with `{job_id, status: "queued", message: "..."}`.
+- On completion: publish MQTT `jobs/done` + queue a spoken notification in the engine
+  (`pending_job_announcements`, which the session loop drains when no TTS is active
+  and, if needed, after a wake / session gap).
 
-### 3.3 Flujo de aviso al usuario (voz + toast)
+### 3.3 User notification flow (voice + toast)
 
 ```mermaid
 sequenceDiagram
-  participant U as Usuario
-  participant K as Kimmi voz
+  participant U as User
+  participant K as Kimmi voice
   participant J as Job worker
   participant M as MQTT
   participant D as Desktop
 
-  U->>K: Investiga X
-  K->>U: OK, lo estoy investigando, te aviso
+  U->>K: Research X
+  K->>U: OK, I'm researching it, I'll let you know
   K->>J: start job
   J-->>M: jobs/queued
-  Note over K,U: Conversación normal continúa
+  Note over K,U: Normal conversation continues
   J-->>M: jobs/done
-  M->>D: toast Windows
+  M->>D: Windows toast
   J->>K: enqueue announcement
-  K->>U: Ya terminé la investigación de X. ¿Querés que te lea el resumen?
-  U->>K: Sí
-  K->>U: Lee resumen + fuentes (desde result_path)
+  K->>U: I finished researching X. Do you want me to read you the summary?
+  U->>K: Yes
+  K->>U: Reads summary + sources (from result_path)
 ```
 
-Reglas:
+Rules:
 
-- No interrumpir TTS a mitad de frase por un job done (salvo barge-in del usuario).
-- Si el usuario está en sesión conversacional: anunciar en el próximo hueco.
-- Si está en idle (solo wake word): o bien toast-only hasta que diga la wake word,
-  o un anuncio corto sin exigir wake (decisión de producto en el plan de fase 2;
-  **preferencia documentada:** anuncio hablado breve también en idle si el mic
-  no está en cooldown de eco, para que se sienta “vivo”; si hay duda de eco,
-  toast-first + anuncio en el próximo wake).
-- “¿Te lo leo?” → si sí, leer resumen (TTS); si no, “Cuando quieras, pedímelo.”
+- Don't interrupt TTS mid-sentence for a job done (except for a user barge-in).
+- If the user is in a conversational session: announce at the next gap.
+- If idle (wake word only): either toast-only until they say the wake word,
+  or a short announcement without requiring the wake word (product decision in the phase 2 plan;
+  **documented preference:** a brief spoken announcement also when idle if the mic
+  isn't in echo cooldown, so it feels "alive"; if echo is a concern,
+  toast-first + announcement at the next wake).
+- "Shall I read it?" → if yes, read the summary (TTS); if no, "Whenever you want, just ask."
 
 ---
 
-## 4. Fases (orden de implementación)
+## 4. Phases (implementation order)
 
-Cada fase debe terminar en un estado demoeable. Los planes CreatePlan se
-redactan **por fase**, usando este documento como input.
+Each phase must end in a demoable state. The CreatePlan plans are
+drafted **per phase**, using this document as input.
 
-| Fase | Nombre | Dependencias | Entregable demo |
+| Phase | Name | Dependencies | Demo deliverable |
 |------|--------|--------------|-----------------|
-| **A** | MQTT + desktop toasts + migración HUD | Ninguna de B–D | HUD vía MQTT; toast de prueba al publicar `kimmi/notify` |
-| **B** | Conectividad + `web_search` + jobs framework + aviso | A (MQTT/toast) | “Buscá X” sync; job dummy largo → toast + “¿te leo?” |
-| **C** | Research agent | A + B | “Investigá Y” → job real → resumen con fuentes |
-| **D** | Competitive analysis | A + B (+ C helpers) | “Analizá competencia de Z” → job largo → resumen |
+| **A** | MQTT + desktop toasts + HUD migration | None of B–D | HUD over MQTT; test toast when publishing `kimmi/notify` |
+| **B** | Connectivity + `web_search` + jobs framework + notification | A (MQTT/toast) | "Search X" sync; long dummy job → toast + "shall I read it?" |
+| **C** | Research agent | A + B | "Research Y" → real job → summary with sources |
+| **D** | Competitive analysis | A + B (+ C helpers) | "Analyze the competition of Z" → long job → summary |
 
 ---
 
-## 5. Fase A — MQTT, migración del desktop, toasts Windows
+## 5. Phase A — MQTT, desktop migration, Windows toasts
 
-### 5.1 Objetivos
+### 5.1 Goals
 
-1. Introducir cliente MQTT en el **engine** (publisher de pipeline + notify).
-2. Introducir cliente MQTT en **desktop** (subscriber).
-3. Sustituir `parse_engine_line` como fuente de verdad del HUD.
-4. Implementar **Windows toast** (tray o WinRT).
-5. Mantener spawn del engine como hoy.
-6. Documentar broker + env vars.
+1. Add an MQTT client to the **engine** (pipeline + notify publisher).
+2. Add an MQTT client to the **desktop** (subscriber).
+3. Replace `parse_engine_line` as the HUD's source of truth.
+4. Implement the **Windows toast** (tray or WinRT).
+5. Keep spawning the engine as today.
+6. Document the broker + env vars.
 
-### 5.2 Trabajo técnico detallado
+### 5.2 Detailed technical work
 
 #### Engine
 
-- Nuevo módulo p.ej. [`tools/../mqtt_bus.py`](mqtt_bus.py) o `engine/mqtt_bus.py`:
-  - connect/reconnect con backoff
+- New module, e.g. [`tools/../mqtt_bus.py`](mqtt_bus.py) or `engine/mqtt_bus.py`:
+  - connect/reconnect with backoff
   - `publish_state(state, message)`
   - `publish_notify(title, body, level=info, job_id=None)`
-  - `publish_job_*` (stubs usados en fase B)
-- Instrumentar puntos del voice loop que hoy equivalen a markers:
+  - `publish_job_*` (stubs used in phase B)
+- Instrument the points of the voice loop that today correspond to markers:
   - ready / idle
   - wake / listening
   - processing (STT/LLM/tools)
   - responding (TTS)
   - error
-- Librería sugerida: `paho-mqtt` (añadir a `engine/requirements.txt`).
-- No meter lógica de negocio en el bus: solo transporte.
+- Suggested library: `paho-mqtt` (add to `engine/requirements.txt`).
+- Don't put business logic on the bus: transport only.
 
 #### Desktop
 
-- Dependencia MQTT (`paho-mqtt`) en `desktop/requirements.txt`.
-- Nuevo `desktop/mqtt_bridge.py` (o ampliar `bridge.py`):
-  - Thread de red MQTT → Qt signals (`state_updated`, `notify_requested`, …)
-  - API `start()` / `stop()` simétrica: `stop()` desconecta MQTT y join del thread.
+- MQTT dependency (`paho-mqtt`) in `desktop/requirements.txt`.
+- New `desktop/mqtt_bridge.py` (or extend `bridge.py`):
+  - MQTT network thread → Qt signals (`state_updated`, `notify_requested`, …)
+  - Symmetric `start()` / `stop()` API: `stop()` disconnects MQTT and joins the thread.
 - Toasts:
-  - Opción preferida en Windows: `QSystemTrayIcon.showMessage(title, body)`
-    (requiere icono en bandeja; añade presencia en tray aunque la ventana se
-    minimice — **recomendado** añadir tray mínimo).
-  - Alternativa: `win11toast` / WinRT si `showMessage` resulta pobre en Win11.
-- `closeEvent` / quit: orden fijo del §0.1 (MQTT desktop → `bridge.stop()` →
-  hide tray). No salir de Qt dejando el engine o el client MQTT vivos.
-- Migración:
-  1. Dual-path: MQTT si conecta; fallback stdout una release.
-  2. Flag `KIMMI_UI_BUS=mqtt|stdout|dual` (default `dual` → luego `mqtt`).
-- El reader de stdout puede quedar solo para log window / debug, sin mapear HUD.
+  - Preferred option on Windows: `QSystemTrayIcon.showMessage(title, body)`
+    (requires a tray icon; adds a tray presence even when the window is
+    minimized — adding a minimal tray is **recommended**).
+  - Alternative: `win11toast` / WinRT if `showMessage` turns out poor on Win11.
+- `closeEvent` / quit: fixed order from §0.1 (desktop MQTT → `bridge.stop()` →
+  hide tray). Don't exit Qt leaving the engine or the MQTT client alive.
+- Migration:
+  1. Dual path: MQTT if it connects; stdout fallback for one release.
+  2. Flag `KIMMI_UI_BUS=mqtt|stdout|dual` (default `dual` → later `mqtt`).
+- The stdout reader can stay just for the log window / debug, without mapping the HUD.
 
 #### Broker
 
-- Desktop `MosquittoSupervisor`: spawn al abrir, stop al cerrar si `owned`.
-- Mosquitto instalado en la máquina (PATH / `KIMMI_MOSQUITTO_BIN`); conf efímera listener 1883.
-- Si falla el spawn y no hay broker: error visible / dual fallback.
+- Desktop `MosquittoSupervisor`: spawn on open, stop on close if `owned`.
+- Mosquitto installed on the machine (PATH / `KIMMI_MOSQUITTO_BIN`); ephemeral conf, listener 1883.
+- If the spawn fails and there's no broker: visible error / dual fallback.
 
-### 5.3 Criterios de aceptación (Fase A)
+### 5.3 Acceptance criteria (Phase A)
 
-- [ ] Con Mosquitto arriba, el HUD cambia de estado **sin** depender de markers.
-- [ ] Publicar `kimmi/notify` (script o botón debug) muestra un toast de Windows.
-- [ ] Sin broker: error visible, no hang infinito.
-- [ ] Cerrar la ventana termina el subprocess del engine **y** desconecta MQTT
-      (desktop + engine); sin clientes/threads huérfanos (§0.1).
-- [ ] README engine/desktop actualizados (MQTT, env vars, dual-mode, shutdown).
+- [ ] With Mosquitto up, the HUD changes state **without** depending on markers.
+- [ ] Publishing `kimmi/notify` (script or debug button) shows a Windows toast.
+- [ ] Without a broker: visible error, no infinite hang.
+- [ ] Closing the window ends the engine subprocess **and** disconnects MQTT
+      (desktop + engine); no orphaned clients/threads (§0.1).
+- [ ] engine/desktop READMEs updated (MQTT, env vars, dual mode, shutdown).
 
-### 5.4 Fuera de alcance (Fase A)
+### 5.4 Out of scope (Phase A)
 
 - Jobs, SearXNG, research, scraping.
-- Auth MQTT / TLS (localhost trusted en dev; TLS = fase futura).
-- Click-en-toast → acción (`desktop/ack`).
+- MQTT auth / TLS (localhost trusted in dev; TLS = future phase).
+- Click-on-toast → action (`desktop/ack`).
 
-### 5.5 Riesgos
+### 5.5 Risks
 
-| Riesgo | Mitigación |
+| Risk | Mitigation |
 |--------|------------|
-| Latencia HUD si MQTT se atasca | Publicaciones non-blocking; QoS 0 para amplitude/state frecuentes |
-| Amplitude a 20 Hz por MQTT | Valorar dejar amplitude local/sintética en desktop; MQTT solo state + events |
-| Tray icon obligatorio para toasts decentes | Añadir icono simple al repo (`desktop/assets/kimmi.ico`) |
-| Doble fuente de verdad en dual-mode | Documentar prioridad: MQTT gana si connected |
+| HUD latency if MQTT gets stuck | Non-blocking publishes; QoS 0 for frequent amplitude/state |
+| Amplitude at 20 Hz over MQTT | Consider keeping amplitude local/synthetic in the desktop; MQTT only for state + events |
+| Tray icon required for decent toasts | Add a simple icon to the repo (`desktop/assets/kimmi.ico`) |
+| Two sources of truth in dual mode | Document the priority: MQTT wins if connected |
 
 ---
 
-## 6. Fase B — Conectividad, `web_search`, jobs framework, aviso hablado
+## 6. Phase B — Connectivity, `web_search`, jobs framework, spoken notification
 
-### 6.1 Objetivos
+### 6.1 Goals
 
-1. Probe de internet + errores estructurados.
-2. Tool `web_search` vía SearXNG.
-3. System prompt: no alucinar ante fallos de red / tool errors.
-4. Framework de **background jobs** + persistencia mínima.
-5. Al terminar job: MQTT `jobs/done` → toast + pregunta por voz “¿te leo…?”.
-6. Job **dummy** (sleep + texto) para validar el loop sin research todavía.
-7. Toast de prueba integrado en el camino real de jobs (no solo publish manual).
+1. Internet probe + structured errors.
+2. `web_search` tool via SearXNG.
+3. System prompt: don't hallucinate on network failures / tool errors.
+4. **Background jobs** framework + minimal persistence.
+5. On job completion: MQTT `jobs/done` → toast + spoken question "shall I read…?".
+6. **Dummy** job (sleep + text) to validate the loop without research yet.
+7. Test toast wired into the real jobs path (not just a manual publish).
 
-### 6.2 Conectividad
+### 6.2 Connectivity
 
-Módulo p.ej. `tools/connectivity.py`:
+Module, e.g. `tools/connectivity.py`:
 
 - `check_internet(timeout=2.0) -> {"ok": bool, "error": optional}`
-- Estrategia (en orden):
-  1. TCP connect a `1.1.1.1:443` o `8.8.8.8:53` (rápido, sin DNS engañoso).
-  2. Opcional: HEAD/GET corto a SearXNG health si ya está configurado.
-- **No** usar ping ICMP como único método (a menudo bloqueado en Windows sin admin).
+- Strategy (in order):
+  1. TCP connect to `1.1.1.1:443` or `8.8.8.8:53` (fast, no misleading DNS).
+  2. Optional: short HEAD/GET to the SearXNG health endpoint if already configured.
+- **Don't** use ICMP ping as the only method (often blocked on Windows without admin).
 
-Todas las tools de red llaman esto (o un wrapper `require_internet()`) y
-devuelven JSON estable:
+All network tools call this (or a `require_internet()` wrapper) and
+return stable JSON:
 
 ```json
 {"error": "no_internet", "message": "No network connectivity"}
@@ -436,82 +436,82 @@ devuelven JSON estable:
 {"error": "timeout", "message": "..."}
 ```
 
-Convención: strings de error de tool en **inglés** (el LLM reformula al idioma
-del usuario). Alineado con [`ROADMAP.md`](ROADMAP.md) §3.2.
+Convention: tool error strings in **English** (the LLM rephrases them into the user's
+language). Aligned with [`ROADMAP.md`](ROADMAP.md) §3.2.
 
-### 6.3 Tool `web_search`
+### 6.3 `web_search` tool
 
-Archivo nuevo: `tools/web_search.py`.
+New file: `tools/web_search.py`.
 
-**Parámetros sugeridos (schema Ollama, descripciones en inglés):**
+**Suggested parameters (Ollama schema, English descriptions):**
 
 - `query` (string, required)
 - `max_results` (int, default 5, max 10)
-- `language` (optional; default según locale Kimmi)
+- `language` (optional; default from Kimmi's locale)
 
-**Comportamiento:**
+**Behavior:**
 
-1. `require_internet()` → si falla, `no_internet`.
-2. GET a SearXNG JSON API:
+1. `require_internet()` → if it fails, `no_internet`.
+2. GET to the SearXNG JSON API:
    `{SEARXNG_URL}/search?q=...&format=json`
-3. Timeout corto (p.ej. 10–15s).
-4. Devolver lista compacta: `title`, `url`, `snippet` (truncado).
-5. Caché opcional bajo `.kimmi_cache/search/` (TTL corto, 1h).
+3. Short timeout (e.g. 10–15s).
+4. Return a compact list: `title`, `url`, `snippet` (truncated).
+5. Optional cache under `.kimmi_cache/search/` (short TTL, 1h).
 
-**Registro:**
+**Registration:**
 
-- Schema + handler en `registry.py`.
-- Intent map: nuevo intent `web` / reutilizar `docs` ampliado — preferible
-  intent `web` o `search` separado de `docs` (`fetch_web_docs` sigue para
-  URLs allowlisted).
-- Confirmación: **no** hace falta para search de solo lectura.
-- System prompt: “For current facts (weather, news, prices) use web_search;
-  never invent. If tool returns no_internet, tell the user you cannot search.”
+- Schema + handler in `registry.py`.
+- Intent map: new `web` intent / reuse an extended `docs` — a separate
+  `web` or `search` intent is preferable to `docs` (`fetch_web_docs` stays for
+  allowlisted URLs).
+- Confirmation: **not** needed for read-only search.
+- System prompt: "For current facts (weather, news, prices) use web_search;
+  never invent. If tool returns no_internet, tell the user you cannot search."
 
-**Ejemplo de flujo (sync, turno único):**
+**Example flow (sync, single turn):**
 
-> Usuario: “Kimmi, busca el clima de mañana”  
+> User: "Kimmi, look up tomorrow's weather"  
 > → `web_search(query="weather tomorrow …")`  
-> → LLM resume snippets → TTS  
-> Si `no_internet` → “No tengo conexión ahora, no puedo buscar eso.”
+> → LLM summarizes the snippets → TTS  
+> If `no_internet` → "I don't have a connection right now, I can't look that up."
 
-### 6.4 Framework de jobs
+### 6.4 Jobs framework
 
-Módulo p.ej. `engine/jobs.py` o `tools/jobs.py`:
+Module, e.g. `engine/jobs.py` or `tools/jobs.py`:
 
 - `JobManager.start(kind, title, fn, **meta) -> job_id`
 - `get(job_id)`, `list_active()`, `read_result(job_id)`
-- Worker thread(s); al terminar escribe `result.json` + `summary.md` (o similar)
-  y publica MQTT.
-- Tool de control (expuesta al LLM o interna):
-  - `start_background_job` (genérica, o solo usada por research/competition)
+- Worker thread(s); when done, it writes `result.json` + `summary.md` (or similar)
+  and publishes over MQTT.
+- Control tool (exposed to the LLM or internal):
+  - `start_background_job` (generic, or only used by research/competition)
   - `get_job_status`
-  - `read_job_result` — para cuando el usuario dice “sí, leémelo” / “leé el research”
+  - `read_job_result` — for when the user says "yes, read it to me" / "read the research"
 
-**Tool dummy de validación (solo dev / flag):**  
-`run_demo_long_job(seconds=30, title=...)` → prueba toast + anuncio.
+**Validation dummy tool (dev only / flag):**  
+`run_demo_long_job(seconds=30, title=...)` → tests the toast + announcement.
 
-**Integración con el voice loop:**
+**Integration with the voice loop:**
 
-- Cola `pending_announcements: deque`.
-- Tras `jobs/done`, el worker hace `announcements.append(...)`.
-- El loop de sesión / idle drena anuncios cuando `not tts_active`.
-- Frase fija localizable (locale packs):  
-  “Finished {title}. Want me to read the summary?”  
-  (ES: “Ya terminé {title}. ¿Querés que te lea el resumen?”)
-- `JobManager.shutdown()` en el `finally` del engine (§0.1): no nuevos jobs,
-  workers cortados, sin threads que sobrevivan al proceso.
+- Queue `pending_announcements: deque`.
+- After `jobs/done`, the worker does `announcements.append(...)`.
+- The session / idle loop drains announcements when `not tts_active`.
+- Fixed, localizable sentence (locale packs):  
+  "Finished {title}. Want me to read the summary?"  
+  (ES: "Ya terminé {title}. ¿Querés que te lea el resumen?")
+- `JobManager.shutdown()` in the engine's `finally` (§0.1): no new jobs,
+  workers stopped, no threads outliving the process.
 
-**Confirmación “¿te lo leo?”:**
+**"Shall I read it?" confirmation:**
 
-- Reutilizar `parse_yes_no` / `_confirm_action` pattern, o un mini-estado
+- Reuse the `parse_yes_no` / `_confirm_action` pattern, or a mini state
   `awaiting_job_read_confirm: job_id`.
-- Si sí → `read_job_result` + TTS del resumen (posiblemente chunked).
-- Si no → ack corto.
+- If yes → `read_job_result` + TTS of the summary (possibly chunked).
+- If no → short ack.
 
-### 6.5 Prompt — reglas nuevas (texto a incorporar)
+### 6.5 Prompt — new rules (text to add)
 
-Añadir a `build_system_prompt` (inglés, una sola fuente):
+Add to `build_system_prompt` (English, a single source):
 
 ```text
 NETWORK: Before relying on live information, use web_search (or other network tools).
@@ -523,140 +523,140 @@ on it and that you will notify them. Do not pretend the final report is ready.
 When asked to read a finished job, use the job result tool; do not fabricate the report.
 ```
 
-### 6.6 Criterios de aceptación (Fase B)
+### 6.6 Acceptance criteria (Phase B)
 
-- [ ] Sin cable/Wi‑Fi (o firewall): `web_search` → Kimmi admite no_internet.
-- [ ] Con SearXNG: pregunta factual → respuesta basada en snippets.
-- [ ] Job dummy 20–60s: Kimmi sigue chateando; al terminar toast + pregunta hablada.
-- [ ] “Sí” → lee el texto del job; “No” → no lee.
-- [ ] Errores de tool no producen citas inventadas en el prompt path.
-- [ ] Con un job dummy en curso, cerrar la app detiene workers y el engine
-      (§0.1); no quedan fetches ni threads escribiendo caché.
+- [ ] Without cable/Wi‑Fi (or with a firewall): `web_search` → Kimmi admits no_internet.
+- [ ] With SearXNG: factual question → answer based on the snippets.
+- [ ] 20–60s dummy job: Kimmi keeps chatting; when done, toast + spoken question.
+- [ ] "Yes" → reads the job text; "No" → doesn't read.
+- [ ] Tool errors don't produce made-up citations in the prompt path.
+- [ ] With a dummy job running, closing the app stops the workers and the engine
+      (§0.1); no fetches or threads left writing cache.
 
-### 6.7 Fuera de alcance (Fase B)
+### 6.7 Out of scope (Phase B)
 
-- Research multi-step y scraping competencia (fases C/D).
-- UI rica de progreso en el HUD (basta toast + voz).
-- Cancelación de jobs por voz (nice-to-have posterior).
+- Multi-step research and competition scraping (phases C/D).
+- Rich progress UI in the HUD (toast + voice is enough).
+- Cancelling jobs by voice (later nice-to-have).
 
-### 6.8 Riesgos
+### 6.8 Risks
 
-| Riesgo | Mitigación |
+| Risk | Mitigation |
 |--------|------------|
-| SearXNG no instalado | Error `searxng_unavailable` + mensaje claro; README con setup |
-| Anuncio hablado en idle dispara wake/eco | Cooldown + no evaluar wake durante anuncio; o toast-first |
-| LLM llama `web_search` en saludo | Prompt discipline + intent router si hace falta |
-| Resumen hablado muy largo | Límite de chars / “resumen corto” vs “detalle si pide” |
+| SearXNG not installed | `searxng_unavailable` error + clear message; README with setup |
+| Spoken announcement when idle triggers wake/echo | Cooldown + don't evaluate the wake word during the announcement; or toast-first |
+| LLM calls `web_search` on a greeting | Prompt discipline + intent router if needed |
+| Very long spoken summary | Character limit / "short summary" vs "details if asked" |
 
 ---
 
-## 7. Fase C — Research agent
+## 7. Phase C — Research agent
 
-### 7.1 Objetivo
+### 7.1 Goal
 
-Comando: **“Kimmi, investiga sobre [tema] y haz un resumen.”**
+Command: **"Kimmi, research [topic] and give me a summary."**
 
-1. Kimmi pregunta: **¿Lo busco yo (local, SearXNG + Ollama) o uso Claude/ChatGPT?**
-2. Si cloud y no hay API key → lo dice y ofrece local.
-3. Si no hay internet → lo dice y no arranca.
-4. Arranca job `kind=research` → “OK, lo estoy investigando, te aviso.”
-5. Al terminar → toast + “¿te leo el resumen?” → con sí, lee resumen + fuentes.
+1. Kimmi asks: **Shall I search myself (local, SearXNG + Ollama) or use Claude/ChatGPT?**
+2. If cloud and there's no API key → it says so and offers local.
+3. If there's no internet → it says so and doesn't start.
+4. Starts a `kind=research` job → "OK, I'm researching it, I'll let you know."
+5. When done → toast + "shall I read you the summary?" → on yes, reads summary + sources.
 
-### 7.2 Diseño del agente local
+### 7.2 Local agent design
 
-Pipeline del worker (sin bloquear voz):
+Worker pipeline (without blocking the voice):
 
-1. Expandir tema → 3–6 queries de búsqueda (LLM local rápido).
-2. `web_search` / SearXNG por cada query (rate limit suave).
-3. Fetch de N top URLs (reutilizar patrones de `fetch_web_docs`: timeout,
-   tamaño máx, SSRF guards; **allowlist más amplia** o allow-by-public-IP
-   con bloqueo de rangos privados — documentar política).
-4. Extraer texto limpio.
-5. Resumir con Ollama (modelo pesado configurable, p.ej. `qwen2.5:14b`).
-6. Escribir `summary.md` + `sources.json` en el directorio del job.
+1. Expand the topic → 3–6 search queries (fast local LLM).
+2. `web_search` / SearXNG per query (gentle rate limit).
+3. Fetch the top N URLs (reuse `fetch_web_docs` patterns: timeout,
+   max size, SSRF guards; **broader allowlist** or allow-by-public-IP
+   with private ranges blocked — document the policy).
+4. Extract clean text.
+5. Summarize with Ollama (configurable heavy model, e.g. `qwen2.5:14b`).
+6. Write `summary.md` + `sources.json` in the job directory.
 
-### 7.3 Diseño cloud (Claude / ChatGPT)
+### 7.3 Cloud design (Claude / ChatGPT)
 
-- Si el usuario elige Claude/ChatGPT:
-  - Verificar env key.
-  - Llamada a API con tool-use/browsing **solo si** el producto/API lo permite
-    con la key del usuario; si no hay browsing nativo, cloud = “razonar sobre
-    resultados de SearXNG” (SearXNG local + síntesis cloud) — **preferencia:**
-    SearXNG siempre para retrieval; cloud solo para síntesis de mayor calidad.
-- Así evitamos depender de browsing propietario y unificamos retrieval.
+- If the user picks Claude/ChatGPT:
+  - Check the env key.
+  - API call with tool use/browsing **only if** the product/API allows it
+    with the user's key; if there is no native browsing, cloud = "reason over
+    SearXNG results" (local SearXNG + cloud synthesis) — **preference:**
+    SearXNG always for retrieval; cloud only for higher-quality synthesis.
+- That way we avoid depending on proprietary browsing and unify retrieval.
 
-### 7.4 Tools expuestas al LLM de conversación
+### 7.4 Tools exposed to the conversation LLM
 
-- `start_research(topic, provider)` → valida red/provider → encola job → return job_id.
-- `read_job_result(job_id)` / implícito tras confirmación.
-- Posible: `list_jobs` si el usuario pregunta “¿cómo va lo de X?”.
+- `start_research(topic, provider)` → validates network/provider → queues the job → returns job_id.
+- `read_job_result(job_id)` / implicit after confirmation.
+- Possible: `list_jobs` if the user asks "how's the X thing going?".
 
-Confirmación de provider: voz, **antes** de `start_research` (o la tool
-devuelve `need_provider_choice` y el LLM pregunta — preferible pregunta
-explícita en prompt + tool que exige `provider`).
+Provider confirmation: by voice, **before** `start_research` (or the tool
+returns `need_provider_choice` and the LLM asks — an explicit question in the
+prompt + a tool that requires `provider` is preferable).
 
-### 7.5 Criterios de aceptación (Fase C)
+### 7.5 Acceptance criteria (Phase C)
 
-- [ ] Local research produce resumen con URLs reales.
-- [ ] Sin key cloud: Kimmi no finge usar Claude/ChatGPT.
-- [ ] Job &gt; 1 min: conversación paralela OK; aviso al final.
-- [ ] Fuentes citadas de forma hablable (“según …”).
+- [ ] Local research produces a summary with real URLs.
+- [ ] Without a cloud key: Kimmi doesn't pretend to use Claude/ChatGPT.
+- [ ] Job &gt; 1 min: parallel conversation OK; notification at the end.
+- [ ] Sources cited in a speakable way ("according to …").
 
-### 7.6 Fuera de alcance (Fase C)
+### 7.6 Out of scope (Phase C)
 
-- PDFs / papers académicos profundos.
-- Multi-agente paralelo agresivo.
-- UI web del informe (el `.md` en caché basta; abrir archivo = nice-to-have).
+- PDFs / deep academic papers.
+- Aggressive parallel multi-agent.
+- Web UI for the report (the cached `.md` is enough; opening the file = nice-to-have).
 
 ---
 
-## 8. Fase D — Scraping / análisis de competencia
+## 8. Phase D — Scraping / competition analysis
 
-### 8.1 Objetivo
+### 8.1 Goal
 
-Comando: **“Kimmi, analizame la competencia de [producto/empresa].”**
+Command: **"Kimmi, analyze the competition of [product/company]."**
 
-Mismo patrón de job largo + toast + confirmación de lectura. Puede tardar
-**varios minutos** → feedback inicial obligatorio.
+Same pattern of long job + toast + read confirmation. It may take
+**several minutes** → initial feedback is mandatory.
 
-### 8.2 Pipeline del worker
+### 8.2 Worker pipeline
 
-1. Identificar empresa/producto + mercado (LLM).
-2. Queries SearXNG: “X competitors”, “X vs”, reviews, pricing pages.
-3. Seleccionar 5–15 URLs candidatas (heurística).
-4. Fetch + extract (mismo stack que research; politeness: delay entre requests,
-   User-Agent identificable `KimmiBot/…`, respetar tamaño/timeout).
-5. Estructura de salida:
-   - jugadores detectados
-   - propuesta de valor / pricing si aparece
-   - fortalezas/debilidades (con cautela; marcar incertidumbre)
-   - fuentes
-6. Guardar informe en el job dir.
+1. Identify the company/product + market (LLM).
+2. SearXNG queries: "X competitors", "X vs", reviews, pricing pages.
+3. Select 5–15 candidate URLs (heuristic).
+4. Fetch + extract (same stack as research; politeness: delay between requests,
+   identifiable User-Agent `KimmiBot/…`, respect size/timeout).
+5. Output structure:
+   - players found
+   - value proposition / pricing if it appears
+   - strengths/weaknesses (cautiously; flag uncertainty)
+   - sources
+6. Save the report in the job dir.
 
-### 8.3 Ética / límites técnicos (obligatorio en prompt y código)
+### 8.3 Ethics / technical limits (mandatory in prompt and code)
 
-- No bypass de CAPTCHA / login / paywall.
-- No scrapear IPs privadas / localhost ajenos al allowlist de docs.
-- Si el sitio bloquea: anotar “no accesible” y seguir.
-- El informe debe etiquetar especulación vs evidencia.
+- No CAPTCHA / login / paywall bypass.
+- Don't scrape private IPs / localhost outside the docs allowlist.
+- If the site blocks: note "not accessible" and continue.
+- The report must label speculation vs evidence.
 
 ### 8.4 Tool
 
 - `start_competition_analysis(target, provider)` → job `kind=competition`.
-- Reutiliza JobManager + MQTT + read confirm de fases A–C.
+- Reuses JobManager + MQTT + read confirmation from phases A–C.
 
-### 8.5 Criterios de aceptación (Fase D)
+### 8.5 Acceptance criteria (Phase D)
 
-- [ ] Job de varios minutos no bloquea voz.
-- [ ] Informe hablable + fuentes.
-- [ ] Fallos parciales de fetch no rompen el job entero.
-- [ ] Mismos guards de no_internet / provider.
+- [ ] A several-minute job doesn't block the voice.
+- [ ] Speakable report + sources.
+- [ ] Partial fetch failures don't break the whole job.
+- [ ] Same no_internet / provider guards.
 
 ---
 
-## 9. Configuración y secretos (todas las fases)
+## 9. Configuration and secrets (all phases)
 
-| Variable | Fase | Uso |
+| Variable | Phase | Use |
 |----------|------|-----|
 | `KIMMI_MQTT_HOST` | A | default `127.0.0.1` |
 | `KIMMI_MQTT_PORT` | A | default `1883` |
@@ -665,98 +665,98 @@ Mismo patrón de job largo + toast + confirmación de lectura. Puede tardar
 | `KIMMI_SEARXNG_URL` | B | default `http://127.0.0.1:8080` |
 | `ANTHROPIC_API_KEY` | C/D | Claude |
 | `OPENAI_API_KEY` | C/D | ChatGPT |
-| `KIMMI_RESEARCH_MODEL` | C | override Ollama model |
-| `ENABLE_TOOLS` / `ENABLE_WEB_TOOLS` | B+ | activar schemas |
+| `KIMMI_RESEARCH_MODEL` | C | Ollama model override |
+| `ENABLE_TOOLS` / `ENABLE_WEB_TOOLS` | B+ | enable schemas |
 
-Nunca commitear keys. Errores `provider_not_configured` si faltan.
+Never commit keys. `provider_not_configured` errors if they're missing.
 
 ---
 
-## 10. Cambios de archivos previstos (mapa)
+## 10. Planned file changes (map)
 
-### Fase A
+### Phase A
 
-- `engine/mqtt_bus.py` (nuevo)
-- `engine/assistant.py` — publish estados
+- `engine/mqtt_bus.py` (new)
+- `engine/assistant.py` — publish states
 - `engine/requirements.txt` — `paho-mqtt`
-- `desktop/mqtt_listener.py` o bridge refactor
+- `desktop/mqtt_listener.py` or bridge refactor
 - `desktop/app.py` — tray + toast
 - `desktop/requirements.txt` — `paho-mqtt`
-- `engine/README.md`, `desktop/README.md` (si existe) — Mosquitto
+- `engine/README.md`, `desktop/README.md` (if it exists) — Mosquitto
 
-### Fase B
+### Phase B
 
 - `engine/tools/connectivity.py`
 - `engine/tools/web_search.py`
-- `engine/jobs.py` (+ `tools/job_control.py` o handlers en registry)
+- `engine/jobs.py` (+ `tools/job_control.py` or handlers in the registry)
 - `engine/tools/registry.py`, `intent.py` — schemas + prompt
-- `engine/assistant.py` — drain announcements, wire JobManager
-- `.kimmi_cache/jobs/` (gitignore ya debería cubrir `.kimmi_cache`)
+- `engine/assistant.py` — drain announcements, wire the JobManager
+- `.kimmi_cache/jobs/` (gitignore should already cover `.kimmi_cache`)
 
-### Fase C
+### Phase C
 
 - `engine/tools/research_agent.py` (worker + `start_research`)
-- Prompt + intent `research`
+- Prompt + `research` intent
 
-### Fase D
+### Phase D
 
 - `engine/tools/competition_agent.py`
-- Reuso fetch/extract helpers (extraer common de `fetch_web_docs` si hace falta)
+- Reuse fetch/extract helpers (extract common code from `fetch_web_docs` if needed)
 
 ---
 
-## 11. Relación con ROADMAP.md (voz / i18n)
+## 11. Relation to ROADMAP.md (voice / i18n)
 
-- Strings hablados nuevos (anuncios de job, no_internet, elección de provider)
-  deben entrar en **locale packs** cuando existan; hasta entonces, seguir el
-  patrón actual de `locale_config` / frases EN+ES según `KIMMI_LANG`.
-- Markers stdout en [`ROADMAP.md`](ROADMAP.md) §7 quedan **deprecados como
-  contrato UI** tras Fase A; pueden seguir como logs.
-- Latencia: jobs largos **no** deben pasar por `_run_tools_turn` bloqueante;
-  solo el “start” es sync y barato. El filler TTS (“OK, lo estoy investigando”)
-  cubre la sensación de vida.
+- New spoken strings (job announcements, no_internet, provider choice)
+  must go into **locale packs** when they exist; until then, follow the
+  current `locale_config` pattern / EN+ES phrases per `KIMMI_LANG`.
+- The stdout markers in [`ROADMAP.md`](ROADMAP.md) §7 are **deprecated as a
+  UI contract** after Phase A; they can remain as logs.
+- Latency: long jobs must **not** go through the blocking `_run_tools_turn`;
+  only the "start" is sync and cheap. The TTS filler ("OK, I'm researching it")
+  covers the feeling of being alive.
 
 ---
 
-## 12. Orden sugerido de planes CreatePlan
+## 12. Suggested order of CreatePlan plans
 
-Cuando se quiera implementar, crear **un plan por fase**, en este orden:
+When implementing, create **one plan per phase**, in this order:
 
-1. **Plan Fase A** — MQTT + desktop HUD + tray toast + dual-mode.
-2. **Plan Fase B** — connectivity + web_search + JobManager + announcement loop
+1. **Phase A plan** — MQTT + desktop HUD + tray toast + dual mode.
+2. **Phase B plan** — connectivity + web_search + JobManager + announcement loop
    + demo job.
-3. **Plan Fase C** — research agent local/cloud choice.
-4. **Plan Fase D** — competition analysis.
+3. **Phase C plan** — research agent with local/cloud choice.
+4. **Phase D plan** — competition analysis.
 
-No mezclar Fase C/D en el mismo plan que A: el bus y los toasts deben existir
-antes para demos reales de “te aviso cuando termine”.
-
----
-
-## 13. Checklist global de “definición de hecho” del Roadmap 2
-
-- [ ] Fase A mergeada y usable en daily driver (desktop por MQTT).
-- [ ] Fase B: search factual + jobs dummy end-to-end.
-- [ ] Fase C: research real con fuentes.
-- [ ] Fase D: competencia con límites éticos.
-- [ ] Sin internet / sin SearXNG / sin API keys: mensajes honestos, cero alucinación
-      de resultados.
-- [ ] Documentación de Mosquitto + SearXNG + env vars en README del engine.
-- [ ] Shutdown limpio verificado (§0.1) en desktop close y en stop del engine,
-      también con jobs activos.
+Don't mix Phase C/D into the same plan as A: the bus and the toasts must exist
+first for real "I'll let you know when it's done" demos.
 
 ---
 
-## 14. Preguntas abiertas (para resolver en el plan de cada fase, no bloquean este doc)
+## 13. Roadmap 2 global "definition of done" checklist
 
-1. **Anuncio en idle absoluto:** ¿hablar sin wake word o solo toast hasta el
-   próximo “Hey Kimmi”? (Preferencia actual documentada en §3.3: anuncio breve
-   si es seguro anti-eco.)
-2. **Amplitude por MQTT:** ¿sí o síntesis local en desktop?
-3. **Cancelar job por voz:** ¿entra en B como nice-to-have o se pospone?
-4. **Política SSRF para research fetch:** allowlist dinámica vs “cualquier
-   público no-privado”.
-5. **Modelo Ollama por defecto** para síntesis de research (3b vs 14b vs otro).
+- [ ] Phase A merged and usable as a daily driver (desktop over MQTT).
+- [ ] Phase B: factual search + dummy jobs end to end.
+- [ ] Phase C: real research with sources.
+- [ ] Phase D: competition analysis with ethical limits.
+- [ ] Without internet / without SearXNG / without API keys: honest messages, zero
+      hallucinated results.
+- [ ] Mosquitto + SearXNG + env vars documented in the engine README.
+- [ ] Clean shutdown verified (§0.1) on desktop close and on engine stop,
+      also with active jobs.
 
-Estas se cierran al redactar el CreatePlan de la fase correspondiente, con un
-default explícito en el plan.
+---
+
+## 14. Open questions (to settle in each phase's plan; they don't block this doc)
+
+1. **Announcement when fully idle:** speak without the wake word or toast only until the
+   next "Hey Kimmi"? (Current preference documented in §3.3: a brief announcement
+   if it is echo-safe.)
+2. **Amplitude over MQTT:** yes, or local synthesis in the desktop?
+3. **Cancel a job by voice:** does it go into B as a nice-to-have or is it postponed?
+4. **SSRF policy for research fetches:** dynamic allowlist vs "anything
+   public, non-private".
+5. **Default Ollama model** for research synthesis (3b vs 14b vs other).
+
+These are closed when drafting the corresponding phase's CreatePlan, with an
+explicit default in the plan.

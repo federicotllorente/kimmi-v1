@@ -8,7 +8,9 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Optional
 
-import ollama
+import llm
+from llm import ChatResult, ToolCall
+from llm.config import model_for
 
 from tools.followup import rewrite_followup
 from tools.registry import MEMORY_BLOCK_HEADER
@@ -21,7 +23,6 @@ ALWAYS_FORCED_TOOLS = frozenset({"exec_python_repl"})
 
 def tool_call_messages(
     messages: List[Dict[str, Any]],
-    model: str,
     num_ctx: int,
 ) -> List[Dict[str, Any]]:
     """System prompt + ONE self-contained user request for the tools call.
@@ -40,7 +41,8 @@ def tool_call_messages(
     text, sep, memories = str(last_msg.get("content") or "").partition(
         f"\n\n{MEMORY_BLOCK_HEADER}"
     )
-    request = rewrite_followup(earlier, text, model, num_ctx)
+    # The rewrite is its own role (local by default), not the tools model
+    request = rewrite_followup(earlier, text, model_for("followup"), num_ctx)
     if request != text:
         print(f"  [Follow-up]: {text!r} -> {request!r}")
 
@@ -60,11 +62,12 @@ def forced_tool_call(
     function: dict,
     model: str,
     num_ctx: int,
-) -> Dict[str, Any]:
+) -> ChatResult:
     """Get the tool's arguments through structured output, so a call always happens.
 
-    Returns a response shaped like ollama.chat with one tool call, so the
-    caller does not need to know the difference.
+    Returns a result with one tool call, so the caller does not need to know
+    the difference. (Deliberately not a forced ``tool_choice``: some providers
+    reject it, and structured output works everywhere.)
     """
     instruction = {
         "role": "system",
@@ -73,25 +76,24 @@ def forced_tool_call(
             f"its JSON arguments. Tool description: {function.get('description', '')}"
         ),
     }
-    response = ollama.chat(
+    response = llm.chat(
+        tool_messages[:1] + [instruction] + tool_messages[1:],
         model=model,
-        messages=tool_messages[:1] + [instruction] + tool_messages[1:],
-        format=function["parameters"],
-        keep_alive="24h",
-        options={"num_ctx": num_ctx, "temperature": 0},
+        json_schema=function["parameters"],
+        num_ctx=num_ctx,
+        temperature=0,
     )
     try:
-        arguments = json.loads(response["message"]["content"] or "{}")
+        arguments = json.loads(response.content or "{}")
     except json.JSONDecodeError:
         arguments = {}
     print(f"  [Tools]: forced {function['name']}({arguments})")
-    return {
-        "message": {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [{"function": {"name": function["name"], "arguments": arguments}}],
-        }
-    }
+    return ChatResult(
+        content="",
+        tool_calls=[ToolCall(name=function["name"], arguments=arguments)],
+        provider=response.provider,
+        model=response.model,
+    )
 
 
 def request_tool_call(
@@ -99,19 +101,16 @@ def request_tool_call(
     tools: List[dict],
     model: str,
     num_ctx: int,
-) -> Dict[str, Any]:
+) -> ChatResult:
     """The whole tools call: rewrite the request, then force or let the model choose."""
-    tool_messages = tool_call_messages(messages, model, num_ctx)
+    tool_messages = tool_call_messages(messages, num_ctx)
     function = forced_tool(tools)
     if function is not None:
         return forced_tool_call(tool_messages, function, model, num_ctx)
-    return ollama.chat(
+    return llm.chat(
+        tool_messages,
         model=model,
-        messages=tool_messages,
         tools=tools,
-        keep_alive="24h",
-        options={
-            "num_ctx": num_ctx,
-            "temperature": 0,  # Tool choice should not depend on luck
-        },
+        num_ctx=num_ctx,
+        temperature=0,  # Tool choice should not depend on luck
     )

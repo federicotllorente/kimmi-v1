@@ -1,522 +1,637 @@
-# Kimmi — asistente de voz local
+# Kimmi — local voice assistant
 
-Kimmi es un asistente de IA por voz que corre **en tu máquina**. Escucha una wake word, transcribe lo que dices, razona con un LLM local ([Ollama](https://ollama.com)) y puede usar **herramientas** acotadas: abrir apps, buscar en la web, jobs en background (research / competencia), Docker, etc.
+Kimmi is a voice AI assistant that runs **on your machine**. It listens for a wake word, transcribes what you say, reasons with a local LLM ([Ollama](https://ollama.com)) and can use scoped **tools**: open apps, search the web, background jobs (research / competition analysis), Docker, etc.
 
-Respuestas cortas y habladas (TTS), en **español o inglés** (cambio por comando o detección automática). Las acciones con efecto lateral piden **confirmación** por voz.
+Replies are short and spoken (TTS), in **Spanish or English** (switched by command or detected automatically). Actions with side effects ask for **confirmation** by voice.
 
-La UI habitual es el [desktop HUD](../desktop/README.md) (Mosquitto + MQTT + motor como subprocess). También puedes arrancar solo el engine desde esta carpeta.
+The usual UI is the [desktop HUD](../desktop/README.md) (Mosquitto + MQTT + the engine as a subprocess). You can also start only the engine from this folder.
 
-## Instalación de dependencias
+## Installing dependencies
 
-Desde `engine/` (con el venv del proyecto):
+From `engine/`, with the project venv in `engine/proj-env` (the desktop starts the
+engine with that interpreter). Python 3.12.
 
-Instala primero los builds CUDA de PyTorch (no vienen de PyPI):
+### Windows (NVIDIA GPU)
+
+Install the CUDA builds of PyTorch first (they don't come from PyPI):
 
 ```powershell
 python -m pip install torch==2.5.1 torchvision==0.20.1 torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cu121
 ```
 
-Nota: Si no tienes GPU NVIDIA, instala la versión CPU desde PyPI (o adapta el comando según tu GPU):
+Note: if you don't have an NVIDIA GPU, install the CPU build from PyPI (or adapt the command to your GPU):
 
 ```powershell
 python -m pip install torch==2.5.1 torchvision==0.20.1 torchaudio==2.5.1
 ```
 
-Después:
+Then:
 
 ```powershell
 python -m pip install -r requirements.txt
 ```
 
+### macOS (Apple Silicon)
+
+PyAudio needs PortAudio, and the desktop uses Mosquitto:
+
+```bash
+brew install portaudio mosquitto
+```
+
+Venv with Python 3.12 (with [uv](https://docs.astral.sh/uv/), or with the Python of your choice):
+
+```bash
+uv venv --python 3.12 proj-env
+source proj-env/bin/activate
+uv pip install torch==2.5.1 torchvision==0.20.1 torchaudio==2.5.1
+uv pip install -r requirements.txt
+```
+
+PyAudio publishes no wheels for macOS and is compiled on install. If it fails with
+`portaudio.h not found`, first export `CFLAGS="-I/opt/homebrew/include"` and
+`LDFLAGS="-L/opt/homebrew/lib"`.
+
+`requirements.txt` picks `onnxruntime-gpu` on Windows and `onnxruntime` (CPU) elsewhere.
+Whisper runs on the CPU with `int8` (CTranslate2 has no Metal backend); see
+[Devices](#devices-cpu--gpu).
+
+Permissions: the first time, macOS asks for **microphone** access for the app that launches
+Kimmi (Terminal, iTerm, VS Code…). If you denied it: System Settings → Privacy &
+Security → Microphone.
+
+> `requirements.txt` is UTF-8. In Windows PowerShell 5, `pip freeze > requirements.txt`
+> rewrites it as UTF-16: edit it by hand or use `pip freeze | Out-File -Encoding utf8 requirements.txt`.
+
+### Devices (CPU / GPU)
+
+`device.py` decides at startup (it is printed in the log):
+
+| Model | With CUDA (Windows + NVIDIA) | Without CUDA (macOS, etc.) |
+|--------|-----------------------------|------------------------|
+| Whisper (faster-whisper) | `cuda` / `float16` | `cpu` / `int8` |
+| Kokoro (onnxruntime) | `CUDAExecutionProvider` → CPU | CPU |
+
+Overrides: `KIMMI_STT_DEVICE` (`auto` / `cuda` / `cpu`), `KIMMI_STT_COMPUTE_TYPE`,
+`KIMMI_TTS_PROVIDERS` (comma-separated list, e.g.
+`CoreMLExecutionProvider,CPUExecutionProvider` to try CoreML on macOS).
+
 ---
 
-## Qué incluye
+## What's included
 
-| Pieza | Rol |
+| Piece | Role |
 |-------|-----|
-| **openWakeWord** | Detecta la wake word (`hey_kee_me`) |
-| **Silero VAD** | Fin de turno / barge-in |
-| **faster-whisper** (`small` + `tiny`) | STT final; idioma + parciales opcionales — ver [Speech-to-text](#speech-to-text-stt) |
-| **Ollama** (`qwen2.5:7b`) | Un solo modelo para intent, chat y tools (cabe entero en una GPU de 8 GB) |
-| **Kokoro ONNX** (o Piper) | Text-to-speech ES/EN |
-| **MQTT** (`mqtt_bus.py`) | Estados del pipeline + toasts (desktop) |
-| **JobManager** (`jobs.py`) | Tareas largas en background + avisos |
-| **Memoria** (ChromaDB + soft-auto) | Hechos a largo plazo + RAG; ver [Memoria de Kimmi](#memoria-de-kimmi) |
-| **`tools/`** | Acciones locales sandboxed / allowlist |
+| **openWakeWord** | Detects the wake word (`hey_kee_me`) |
+| **Silero VAD** | End of turn / barge-in |
+| **faster-whisper** (`small` + `tiny`) | Final STT; language + optional partials — see [Speech-to-text](#speech-to-text-stt) |
+| **Ollama** (`qwen2.5:7b`) | A single model for intent, chat and tools (fits entirely on an 8 GB GPU) |
+| **Kokoro ONNX** (or Piper) | Text-to-speech ES/EN |
+| **MQTT** (`mqtt_bus.py`) | Pipeline states + toasts (desktop) |
+| **JobManager** (`jobs.py`) | Long background tasks + notifications |
+| **Memory** (ChromaDB + soft-auto) | Long-term facts + RAG; see [Kimmi's memory](#kimmis-memory) |
+| **`tools/`** | Sandboxed / allowlisted local actions |
 
 ---
 
-## Requisitos
+## Requirements
 
-- Windows (foco de ventanas y parte del portapapeles son Win32; el resto es portable)
-- Python 3.12+ con el venv del engine (`engine/proj-env`)
-- [Ollama](https://ollama.com) en marcha, con:
+- Windows 11 or macOS (Apple Silicon). The OS-specific parts of `launch_app`,
+  `focus_window` and the clipboard live in `platform_support/` (see "Desktop tools on macOS")
+- Python 3.12+ with the engine venv (`engine/proj-env`)
+- [Ollama](https://ollama.com) running, with:
 
 ```bash
 ollama pull qwen2.5:7b
 ```
 
-Opcional pero recomendado:
+Optional but recommended:
 
-- **SearXNG** en local (JSON API) — web search, research y competencia
-- **Mosquitto** — si usas el desktop con bus MQTT (`KIMMI_UI_BUS=dual` o `mqtt`)
-- **ripgrep** (`rg`) — búsquedas regex en el código
-- **Docker CLI** — listar, logs, stats y compose
-- Embeddings para RAG / búsqueda semántica:
+- **SearXNG** running locally (JSON API) — web search, research and competition analysis
+- **Mosquitto** — if you use the desktop with the MQTT bus (`KIMMI_UI_BUS=dual` or `mqtt`)
+- **ripgrep** (`rg`) — regex searches in code
+- **Docker CLI** — list, logs, stats and compose
+- Embeddings for RAG / semantic search:
 
 ```bash
 ollama pull nomic-embed-text
 ```
 
-- `CURSOR_API_KEY` — agente Cursor (`cursor-sdk` ya está en `requirements.txt`)
-- Micrófono y altavoces/auriculares
+- `CURSOR_API_KEY` — Cursor agent (`cursor-sdk` is already in `requirements.txt`)
+- Microphone and speakers/headphones
 
-Modelos de voz Kokoro esperados en:
+Expected Kokoro voice models (not in git; see `.gitignore`):
 
 - `kokoro/kokoro-v1_0.onnx`
 - `kokoro/voices-v1_0.bin`
 
+Download them from the [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx/releases) releases (`model-files-v1.0`: `kokoro-v1.0.onnx` and `voices-v1.0.bin`) and rename them with `_` as above.
+
+Wake word: missing `oww/*.onnx` models are skipped at startup (with a note in the log).
+
 ---
 
-## Cómo ejecutar Kimmi
+## How to run Kimmi
 
-### Solo engine
+### Engine only
 
-Desde `engine/`:
+From `engine/`:
 
 ```powershell
+# Windows
 .\proj-env\Scripts\Activate.ps1
 python assistant.py
 ```
 
-### Desktop (recomendado)
+```bash
+# macOS
+source proj-env/bin/activate
+python assistant.py
+```
 
-Ver [`../desktop/README.md`](../desktop/README.md): arranca Mosquitto (si hace falta), MQTT y el engine como subprocess.
+### Desktop (recommended)
 
-Cuando el motor está listo:
+See [`../desktop/README.md`](../desktop/README.md): it starts Mosquitto (if needed), MQTT and the engine as a subprocess.
+
+When the engine is ready:
 
 ```text
 === KIMMI READY ===
 ```
 
-1. Di **“Hey Kimmi”** (modelo `hey_kee_me`), o el pedido en la misma frase (**“Hey Kimmi, qué tal estás?”**): si hay habla justo después de la wake word, Kimmi **no** dice el acuse y transcribe el comando pegado (pre-roll + continuación).
-2. Si solo la llamas (silencio después), responde al momento **“Sí, Fede?”** (nombre = `USER_NAME` en `assistant.py`) y escucha.
-3. Al silencio, transcribe. Cierres (“gracias”, “no worries”, “no hay problema”…) → ack corto **sin LLM**.
-4. Charla clara → modelo **3B** sin tools (heurística `looks_like_chat_only`). Acciones → **14B + tools** (con filler hablado si tarda). Con `ENABLE_INTENT_ROUTER=True` se clasifica intent y se limita el subset de tools.
-5. Tras responder, la sesión sigue activa un rato (sin repetir wake word) hasta cierre o silencio; puedes interrumpir el TTS (**barge-in**).
-6. Jobs largos (research / competencia / demo): “te aviso” → toast + “¿te leo?” cuando terminan.
+1. Say **"Hey Kimmi"** (model `hey_kee_me`), or the request in the same sentence (**"Hey Kimmi, how are you?"**): if there is speech right after the wake word, Kimmi does **not** say the acknowledgement and transcribes the attached command (pre-roll + continuation).
+2. If you only call it (silence afterwards), it replies right away with **"Sí, Fede?"** (name = `USER_NAME` in `assistant.py`) and listens.
+3. On silence, it transcribes. Closings ("thanks", "no worries", "gracias"…) → short ack **without the LLM**.
+4. Plain chat → chat model without tools (heuristic `looks_like_chat_only`). Actions → **model + tools** (with a spoken filler if it takes a while). With `ENABLE_INTENT_ROUTER=True` the intent is classified and the tool subset is limited.
+5. After replying, the session stays active for a while (no need to repeat the wake word) until a closing or silence; you can interrupt the TTS (**barge-in**).
+6. Long jobs (research / competition / demo): "I'll let you know" → toast + "shall I read it?" when they finish.
 
-Para salir: `Ctrl+C` (o cierra el desktop: corta MQTT, engine y Mosquitto propio).
+To quit: `Ctrl+C` (or close the desktop: it stops MQTT, the engine and its own Mosquitto).
 
-### Variables de entorno útiles
+### Useful environment variables
 
-| Variable | Uso |
+| Variable | Use |
 |----------|-----|
-| `CURSOR_API_KEY` | Agente Cursor (`run_cursor_agent`) |
-| `KIMMI_VSCODE_PATH` / `KIMMI_CURSOR_PATH` / `KIMMI_BROWSER_PATH` / `KIMMI_TERMINAL_PATH` | Rutas a ejecutables si no están en el PATH |
-| `KIMMI_BROWSER_PROFILE_WORK` | Perfil del navegador para `profile=work` |
-| `KIMMI_WORKSPACE_ASSISTANT` | Sobrescribe el alias de workspace `assistant` |
-| `KIMMI_MQTT_HOST` / `KIMMI_MQTT_PORT` / `KIMMI_MQTT_PREFIX` | Bus MQTT (`127.0.0.1:1883`, prefijo `kimmi`) |
-| `KIMMI_MQTT_SMOKE_NOTIFY` | `1` = toast de prueba al llegar a READY |
+| `CURSOR_API_KEY` | Cursor agent (`run_cursor_agent`) |
+| `KIMMI_LLM_ACTIVE` | `local` / `claude`: provider at startup (wins over the saved choice and `llm.toml`) — see [Local or Claude](#local-or-claude) |
+| `KIMMI_LLM_<ROLE>_MODEL` | Pins one role to a model, e.g. `KIMMI_LLM_TOOLS_MODEL=qwen2.5:14b`. Roles: `CHAT`, `TOOLS`, `SUMMARIZE`, `ROUTER`, `FOLLOWUP`, `MEMORY_EXTRACT`, `TRANSLATE` |
+| `ANTHROPIC_API_KEY` | Anthropic API key, needed for any `claude-*` model. In the environment or in `engine/.env` |
+| `KIMMI_CLAUDE_MODEL` | Claude model for the research jobs (default `claude-opus-5-5`) |
+| `KIMMI_CLAUDE_EFFORT` | Claude effort: `low` (default, voice) / `medium` / `high` |
+| `KIMMI_CLAUDE_FALLBACKS` | `0` disables the server-side fallback when Claude declines a request |
+| `KIMMI_CLAUDE_RETRY_AFTER_SEC` | After Claude fails, seconds on the local model before trying Claude again (default `60`) |
+| `KIMMI_VSCODE_PATH` / `KIMMI_CURSOR_PATH` / `KIMMI_BROWSER_PATH` / `KIMMI_TERMINAL_PATH` | Paths to executables if they are not on the PATH |
+| `KIMMI_BROWSER_PROFILE_WORK` | Browser profile for `profile=work` |
+| `KIMMI_WORKSPACE_ASSISTANT` | Overrides the `assistant` workspace alias |
+| `KIMMI_MQTT_HOST` / `KIMMI_MQTT_PORT` / `KIMMI_MQTT_PREFIX` | MQTT bus (`127.0.0.1:1883`, prefix `kimmi`) |
+| `KIMMI_MQTT_SMOKE_NOTIFY` | `1` = test toast on reaching READY |
 | `KIMMI_UI_BUS` | Desktop: `dual` (default) / `mqtt` / `stdout` |
-| `KIMMI_MOSQUITTO_BIN` | Ruta a `mosquitto.exe` (desktop) |
+| `KIMMI_MOSQUITTO_BIN` | Path to `mosquitto.exe` (desktop) |
 | `KIMMI_SEARXNG_URL` | SearXNG (default `http://127.0.0.1:8080`) |
-| `ENABLE_DEMO_JOBS` | `1`/`0` — tool `run_demo_long_job` (default on en código) |
-| `KIMMI_RESEARCH_MODEL` / `KIMMI_FAST_MODEL` | Modelos Ollama para síntesis / planning de jobs |
-| `KIMMI_CLAUDE_MODEL` / `KIMMI_CHATGPT_MODEL` | Override cloud |
-| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | Síntesis cloud (research / competencia) |
-| `KIMMI_SOFT_MEMORY` | `1` (default) = soft-auto memory en background; `0` la desactiva |
-| `KIMMI_PARTIAL_STT` | `1` = STT parcial en rolling (`[You~]:`) mientras hablas (default off); detalle en [Speech-to-text](#speech-to-text-stt) |
+| `ENABLE_DEMO_JOBS` | `1`/`0` — tool `run_demo_long_job` (on by default in code) |
+| `KIMMI_RESEARCH_MODEL` / `KIMMI_FAST_MODEL` | Ollama models for job synthesis / planning |
+| `KIMMI_CLAUDE_MODEL` / `KIMMI_CHATGPT_MODEL` | Cloud override |
+| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | Cloud synthesis (research / competition) |
+| `KIMMI_SOFT_MEMORY` | `1` (default) = soft-auto memory in the background; `0` disables it |
+| `KIMMI_PARTIAL_STT` | `1` = rolling partial STT (`[You~]:`) while you speak (default off); details in [Speech-to-text](#speech-to-text-stt) |
 
-### MQTT (Fase A)
+### Local or Claude
 
-El desktop puede levantar Mosquitto y suscribirse a:
+Kimmi runs on local models (Ollama) by default. To use Claude:
+
+1. Put your Anthropic API key in `engine/.env` (gitignored; created by you, never committed):
+
+   ```text
+   ANTHROPIC_API_KEY=your-key
+   ```
+
+   A variable already set in the environment wins over the file.
+2. Switch while Kimmi runs, without restarting:
+   - by voice: *"use Claude"* / *"switch to the local model"* (also *"usa Claude"*, *"volvé al modelo local"*);
+     *"which model are you using?"* answers with the current one;
+   - from the desktop tray: **Model → Local / Claude**;
+   - over MQTT: `mosquitto_pub -t kimmi/llm/set -m '{"active": "claude"}'`.
+
+The choice is saved (`.kimmi_cache/llm_state.json`) and restored on the next start.
+
+Only the conversation follows the switch: the spoken reply (`chat`), the tools call (`tools`) and
+docs summaries (`summarize`). The intent router, the follow-up rewrite, soft memory and the
+`find_object` translation stay local; embeddings always stay on Ollama. To change models or
+these assignments, copy `llm.example.toml` to `llm.toml` (gitignored) and edit it.
+
+If Claude fails (no network, timeout, 5xx, rejected key), the turn is answered by the local model,
+Kimmi says so once ("Claude isn't responding…") with a toast, and Claude is retried after
+`KIMMI_CLAUDE_RETRY_AFTER_SEC`. A request Claude declines is also answered locally. The chat window
+shows the provider answering (`CLAUDE ↓ LOCAL` while Claude is down). Research jobs where you
+chose Claude never fall back silently: they fail with a clear error instead.
+
+### MQTT (Phase A)
+
+The desktop can start Mosquitto and subscribe to:
 
 - `kimmi/pipeline/state` — HUD (`starting` / `idle` / `listening` / `processing` / `responding` / `error`)
-- `kimmi/notify` — toast de Windows
-- `kimmi/tts/active` — refuerzo de animación
-- `kimmi/jobs/done` / `kimmi/jobs/failed` — toast de jobs (dedupe con notify)
-- `kimmi/chat/message` — `{role: user|assistant, text, turn_id}`: burbujas de la ventana de chat
-- `kimmi/chat/intent` — `{intent, confidence?, reason, turn_id}`: qué decidió el router
-- `kimmi/tools/call` — `{call_id, name, arguments, status: running|done|error|cancelled, result, duration_ms?}`: tarjetas de tools (el mismo `call_id` actualiza la tarjeta)
+- `kimmi/notify` — Windows toast
+- `kimmi/tts/active` — animation reinforcement
+- `kimmi/jobs/done` / `kimmi/jobs/failed` — job toasts (deduplicated with notify)
+- `kimmi/chat/message` — `{role: user|assistant, text, turn_id}`: chat window bubbles
+- `kimmi/chat/intent` — `{intent, confidence?, reason, turn_id}`: what the router decided
+- `kimmi/tools/call` — `{call_id, name, arguments, status: running|done|error|cancelled, result, duration_ms?}`: tool cards (the same `call_id` updates the card)
+- `kimmi/llm/state` (retained) — `{active, serving, online, models: {role: model}, claude_ready, claude_reason}`: tray Model menu and chat header
+- `kimmi/llm/set` (desktop → engine) — `{active: local|claude}`: switch the provider
 
-El engine publica desde [`mqtt_bus.py`](mqtt_bus.py). Al cerrar el desktop: MQTT → engine → Mosquitto **solo si** Kimmi lo spawneó (si el puerto ya estaba ocupado, no lo mata). Detalles en [`../desktop/README.md`](../desktop/README.md).
+The engine publishes from [`mqtt_bus.py`](mqtt_bus.py). When the desktop closes: MQTT → engine → Mosquitto **only if** Kimmi spawned it (if the port was already taken, it doesn't kill it). Details in [`../desktop/README.md`](../desktop/README.md).
 
-### Web search y jobs (Fase B)
+### Web search and jobs (Phase B)
 
-1. Instala y arranca [SearXNG](https://docs.searxng.org/) en local (JSON API), p.ej. `http://127.0.0.1:8080`.
-2. Con `ENABLE_TOOLS = True`, *“busca el clima de mañana”* → `web_search`.
-3. Sin internet → `{"error":"no_internet"}` (Kimmi lo dice; **no inventa** resultados).
-4. Sin SearXNG → `searxng_unavailable`.
-5. Demo: *“corre un job demo de treinta segundos”* → `run_demo_long_job` → toast + “¿te leo el resumen?”.
+1. Install and start [SearXNG](https://docs.searxng.org/) locally (JSON API), e.g. `http://127.0.0.1:8080`.
+2. With `ENABLE_TOOLS = True`, *"look up tomorrow's weather"* → `web_search`.
+3. No internet → `{"error":"no_internet"}` (Kimmi says so; it **doesn't make up** results).
+4. No SearXNG → `searxng_unavailable`.
+5. Demo: *"run a thirty-second demo job"* → `run_demo_long_job` → toast + "shall I read you the summary?".
 
-### Research agent (Fase C)
+### Research agent (Phase C)
 
-1. *“Investiga sobre X y haz un resumen”* → pregunta **local / Claude / ChatGPT**.
-2. `start_research(topic, provider)` encola un job: SearXNG + fetch de páginas públicas + síntesis.
-   - `local` → Ollama (`KIMMI_RESEARCH_MODEL` o `qwen2.5:7b`)
+1. *"Research X and give me a summary"* → asks **local / Claude / ChatGPT**.
+2. `start_research(topic, provider)` queues a job: SearXNG + fetching public pages + synthesis.
+   - `local` → Ollama (`KIMMI_RESEARCH_MODEL` or `qwen2.5:7b`)
    - `claude` → `ANTHROPIC_API_KEY`
    - `chatgpt` → `OPENAI_API_KEY`
-3. Retrieval **siempre** por SearXNG (cloud solo sintetiza).
-4. Solo URLs públicas (bloquea IPs privadas/loopback). User-Agent: `KimmiResearchBot`.
-5. Al terminar: toast + “¿te leo el resumen?”.
+3. Retrieval **always** goes through SearXNG (the cloud only synthesizes).
+4. Public URLs only (private/loopback IPs are blocked). User-Agent: `KimmiResearchBot`.
+5. When done: toast + "shall I read you the summary?".
 
-### Análisis de competencia (Fase D)
+### Competition analysis (Phase D)
 
-1. *“Analizame la competencia de X”* → misma elección de provider.
-2. `start_competition_analysis(target, provider)` — job de varios minutos:
-   - hasta 5 queries SearXNG, hasta 10 URLs con `web_fetch`, delay ~0.5s
-   - brief estructurado; pricing solo si aparece en fuentes; incertidumbre marcada
-3. Fallos parciales de fetch → `sources.json` y el job sigue; 0 fuentes → error claro.
-4. Mismas env keys que Fase C.
-5. Toast + “¿te leo?”; no inventa el informe antes de tiempo.
+1. *"Analyze the competition of X"* → same provider choice.
+2. `start_competition_analysis(target, provider)` — a job of several minutes:
+   - up to 5 SearXNG queries, up to 10 URLs with `web_fetch`, ~0.5 s delay
+   - structured brief; pricing only if it appears in the sources; uncertainty flagged
+3. Partial fetch failures → `sources.json` and the job continues; 0 sources → clear error.
+4. Same env keys as Phase C.
+5. Toast + "shall I read it?"; it doesn't make up the report ahead of time.
 
-En [`assistant.py`](assistant.py) puedes ajustar:
+In [`assistant.py`](assistant.py) you can adjust:
 
-- `ALLOWED_DATA_ROOT` — sandbox de archivos
-- `USER_NAME` — acuse del wake word
-- `ENABLE_INTENT_ROUTER` — clasificar intent (`False` por defecto; con `False` usa heurística chat-only + tools cuando hace falta)
-- `ENABLE_TOOLS` — function calling (`True` por defecto)
-- `ENABLE_DEMO_JOBS` — job demo
-- `FILLER_ENABLED` / `FILLER_AFTER_MS` — relleno hablado si el turno tarda (inmediato en camino tools)
-- `FAST_MODEL` / `LLM_MODEL` — ambos `qwen2.5:7b`
-- `BARGE_IN_ENABLED` — cortar TTS hablando
-- `LANG_AUTO_DETECT_ENABLED` — cambio ES↔EN automático
-- `TTS_ENGINE` — `kokoro` o `piper`
+- `ALLOWED_DATA_ROOT` — file sandbox
+- `USER_NAME` — wake word acknowledgement
+- `ENABLE_INTENT_ROUTER` — classify the intent (`False` by default; with `False` it uses the chat-only heuristic + tools when needed)
+- `ENABLE_TOOLS` — function calling (`True` by default)
+- `ENABLE_DEMO_JOBS` — demo job
+- `FILLER_ENABLED` / `FILLER_AFTER_MS` — spoken filler if the turn takes a while (immediate on the tools path)
+- Models per role: `llm.toml` (see [Local or Claude](#local-or-claude))
+- `BARGE_IN_ENABLED` — interrupt the TTS by speaking
+- `LANG_AUTO_DETECT_ENABLED` — automatic ES↔EN switch
+- `TTS_ENGINE` — `kokoro` or `piper`
 - `CURSOR_WORKSPACE` / `CURSOR_MODEL`
 - `HISTORY_MAX_TURNS`
 - `WHISPER_MODEL_SIZE` / `WHISPER_BEAM_SIZE`
-- `ENABLE_PARTIAL_STT` vía env `KIMMI_PARTIAL_STT` (STT parcial; ver [Speech-to-text](#speech-to-text-stt))
+- `ENABLE_PARTIAL_STT` via env `KIMMI_PARTIAL_STT` (partial STT; see [Speech-to-text](#speech-to-text-stt))
 
 ---
 
-## Cómo funciona (flujo)
+## How it works (flow)
 
 ```text
-Micrófono
+Microphone
    │
    ▼
-Wake word ──► ¿habla pegada? ──sí──► STT comando (sin acuse)
-   │                         └──no──► acuse TTS ──► VAD + grabación
+Wake word ──► attached speech? ──yes──► STT command (no ack)
+   │                          └──no──► TTS ack ──► VAD + recording
    ▼
-Whisper (texto) ──► filtro STT / locale
+Whisper (text) ──► STT filter / locale
    │
    ▼
-¿Cierre? (gracias / no worries / no hay problema…) ──sí──► ack TTS ──► espera
+Closing? (thanks / no worries / gracias…) ──yes──► TTS ack ──► wait
    │ no
    ▼
 ENABLE_INTENT_ROUTER?
    ├─ False (default)
    │     ENABLE_TOOLS?
-   │       ├─ no ──► 3B chat (+ filler si tarda) ──► TTS
-   │       └─ sí ──► ¿chat-only heurística?
-   │              ├─ sí ──► 3B sin tools ──► TTS
-   │              └─ no ──► filler tools + 14B + tools ──► TTS
-   └─ True ──► clasificar intent ──► chat 3B o subset tools 14B ──► TTS
+   │       ├─ no ──► chat model (+ filler if slow) ──► TTS
+   │       └─ yes ──► chat-only heuristic?
+   │              ├─ yes ──► model without tools ──► TTS
+   │              └─ no ──► tools filler + model + tools ──► TTS
+   └─ True ──► classify intent ──► chat or tool subset ──► TTS
 
-(en paralelo / entre turnos)
-JobManager ──► jobs/done|failed + notify ──► “¿te leo?” ──► read_job_result
+(in parallel / between turns)
+JobManager ──► jobs/done|failed + notify ──► "shall I read it?" ──► read_job_result
 ```
 
-El router (opcional) vive en [`tools/intent.py`](tools/intent.py). Las tools se registran en [`tools/registry.py`](tools/registry.py). Helpers LLM cloud/local de jobs: [`tools/llm_cloud.py`](tools/llm_cloud.py).
+The (optional) router lives in [`tools/intent.py`](tools/intent.py). Tools are registered in [`tools/registry.py`](tools/registry.py). Cloud/local LLM helpers for jobs: [`tools/llm_cloud.py`](tools/llm_cloud.py).
 
-**Límites de seguridad:**
+**Safety limits:**
 
-- Archivos: solo dentro de `ALLOWED_DATA_ROOT`
+- Files: only inside `ALLOWED_DATA_ROOT`
 - Apps: allowlist (`vscode`, `cursor`, `browser`, `terminal`)
-- Docker: sin `exec` / `rm` / `run` arbitrario; compose sin `down -v`
-- Docs web: hosts allowlisted; research/fetch: URLs públicas (anti-SSRF)
-- REPL Python: imports restringidos, timeout, sin disco ni red
-- Confirmación en launch/write/cursor/scaffold/remember_fact y Docker/clipboard con efecto
+- Docker: no arbitrary `exec` / `rm` / `run`; compose without `down -v`
+- Web docs: allowlisted hosts; research/fetch: public URLs (anti-SSRF)
+- Python REPL: restricted imports, timeout, no disk or network
+- Confirmation on launch/write/cursor/scaffold/remember_fact and on Docker/clipboard actions with side effects
 
-Cachés locales (embeddings, docs, jobs, clips TTS) → `.kimmi_cache/` (gitignored).  
-Memoria permanente (ChromaDB) → `memory/` (gitignored salvo `.gitkeep`).
+Local caches (embeddings, docs, jobs, TTS clips) → `.kimmi_cache/` (gitignored).  
+Permanent memory (ChromaDB) → `memory/` (gitignored except `.gitkeep`).
 
 ---
 
 ## Speech-to-text (STT)
 
-Kimmi no transcribe en streaming de punta a punta: **primero corta el turno con VAD**, y **después** pasa el PCM a Whisper. El texto que llega al LLM es siempre el del STT **final** (`small`). Opcionalmente, con un feature flag, puede emitir hipótesis parciales **mientras** grabas (solo feedback / métricas; no alimentan el LLM).
+Kimmi doesn't transcribe end-to-end in streaming: **it first cuts the turn with the VAD**, and **then** passes the PCM to Whisper. The text that reaches the LLM is always that of the **final** STT (`small`). Optionally, behind a feature flag, it can emit partial hypotheses **while** you record (feedback / metrics only; they don't feed the LLM).
 
-### Piezas
+### Pieces
 
-| Pieza | Rol |
+| Piece | Role |
 |-------|-----|
-| Silero VAD | Decide cuándo empieza y termina la frase (`record_user_audio_vad`) |
-| faster-whisper `small` | Transcript autoritativo del turno (`transcribe_audio` / `transcribe_for_turn`) |
-| faster-whisper `tiny` | Detección de idioma (~15 ms) y, si el flag está on, STT parcial rolling |
-| Locale (`locale_config`) | Idioma fijo para Whisper (`es` / `en`), `initial_prompt` con nombre y apps |
+| Silero VAD | Decides when the sentence starts and ends (`record_user_audio_vad`) |
+| faster-whisper `small` | Authoritative transcript of the turn (`transcribe_audio` / `transcribe_for_turn`) |
+| faster-whisper `tiny` | Language detection (~15 ms) and, if the flag is on, rolling partial STT |
+| Locale (`locale_config`) | Fixed language for Whisper (`es` / `en`), `initial_prompt` with names and apps |
 
-Audio de captura: **16 kHz**, mono, PCM int16. El VAD trabaja en chunks de 512 muestras (~32 ms).
+Capture audio: **16 kHz**, mono, PCM int16. The VAD works in chunks of 512 samples (~32 ms).
 
-### Camino feliz (sin parciales)
+### Happy path (no partials)
 
 ```text
 Mic → VAD (Silero)
-        │  silencio post-habla / timeout / max duración
+        │  post-speech silence / timeout / max duration
         ▼
-PCM completo del turno
+Full PCM of the turn
         │
-        ├─ (opcional) tiny.detect_language → ¿cambiar locale?
+        ├─ (optional) tiny.detect_language → switch locale?
         ▼
-small.transcribe(language=locale activo)
-        │  filtro no_speech / avg_logprob / longitud mínima
+small.transcribe(language=active locale)
+        │  no_speech / avg_logprob / minimum length filter
         ▼
-[You]: "…"  →  LLM / tools / cierre
+[You]: "…"  →  LLM / tools / closing
 ```
 
-1. **Grabación** — `record_user_audio_vad` en [`assistant.py`](assistant.py): descarta silencio inicial, guarda un pre-roll corto (~0.3 s) para no cortar la primera sílaba, acumula frames mientras hay voz y corta tras ~1 s de silencio (`SILENCE_LIMIT_SEC`) o al tope de seguridad (`MAX_RECORD_SEC`).
-2. **Wake pegado** — si el comando viene justo tras “Hey Kimmi”, el ring buffer de la wake word se pasa como `seed_audio` y se continúa grabando; a veces no hay acuse TTS.
-3. **STT final** — `transcribe_for_turn`:
-   - Si `LANG_AUTO_DETECT_ENABLED`, el modelo `tiny` estima idioma (con histéresis / umbrales de duración y probabilidad).
-   - Whisper `small` transcribe con `language` del locale (nunca `language=None` en el camino feliz), `beam_size=1`, `temperature=0.0`, sin `vad_filter` (Silero ya recortó).
-   - `initial_prompt` sesga nombres propios (p. ej. `USER_NAME`, apps de la allowlist).
-4. **Calidad** — segmentos con `no_speech_prob` alto o `avg_logprob` muy bajo se descartan; transcripts demasiado cortos marcan `ok=False` y Kimmi pide repetir.
-5. **Confirmaciones** — `_confirm_action` llama a `transcribe_audio` **directo** (sin auto-switch de idioma), para que un “sí/no” dudoso no vuelque la sesión a otro locale.
+1. **Recording** — `record_user_audio_vad` in [`assistant.py`](assistant.py): discards leading silence, keeps a short pre-roll (~0.3 s) so the first syllable isn't cut, accumulates frames while there is speech and stops after ~1 s of silence (`SILENCE_LIMIT_SEC`) or at the safety cap (`MAX_RECORD_SEC`).
+2. **Attached wake** — if the command comes right after "Hey Kimmi", the wake word ring buffer is passed as `seed_audio` and recording continues; sometimes there is no TTS ack.
+3. **Final STT** — `transcribe_for_turn`:
+   - If `LANG_AUTO_DETECT_ENABLED`, the `tiny` model estimates the language (with hysteresis / duration and probability thresholds).
+   - Whisper `small` transcribes with the locale's `language` (never `language=None` on the happy path), `beam_size=1`, `temperature=0.0`, without `vad_filter` (Silero already trimmed it).
+   - `initial_prompt` biases proper names (e.g. `USER_NAME`, allowlisted apps).
+4. **Quality** — segments with a high `no_speech_prob` or a very low `avg_logprob` are discarded; transcripts that are too short are marked `ok=False` and Kimmi asks you to repeat.
+5. **Confirmations** — `_confirm_action` calls `transcribe_audio` **directly** (no language auto-switch), so a doubtful "yes/no" doesn't flip the session to another locale.
 
-Constantes útiles en [`assistant.py`](assistant.py): `WHISPER_MODEL_SIZE`, `WHISPER_BEAM_SIZE`, `LANG_*`, `SILENCE_LIMIT_SEC`, `VAD_PRE_ROLL_SEC`.
+Useful constants in [`assistant.py`](assistant.py): `WHISPER_MODEL_SIZE`, `WHISPER_BEAM_SIZE`, `LANG_*`, `SILENCE_LIMIT_SEC`, `VAD_PRE_ROLL_SEC`.
 
-### STT parcial (feature flag)
+### Partial STT (feature flag)
 
-Por defecto **apagado**. Actívalo solo para probar feedback en vivo y medir coste:
+**Off** by default. Turn it on only to try live feedback and measure its cost:
 
 ```powershell
 $env:KIMMI_PARTIAL_STT = "1"
 python assistant.py
 ```
 
-Apagar (baseline):
+Turn it off (baseline):
 
 ```powershell
 Remove-Item Env:KIMMI_PARTIAL_STT -ErrorAction SilentlyContinue
 ```
 
-También aparece en el banner `Flags: … PARTIAL_STT=True|False` al llegar a `KIMMI READY`.
+It also appears in the `Flags: … PARTIAL_STT=True|False` banner on reaching `KIMMI READY`.
 
-#### Qué hace
+#### What it does
 
-Mientras `record_user_audio_vad` captura, un worker en background ([`partial_stt.py`](partial_stt.py)) reutiliza el Whisper **`tiny`** (el mismo de detección de idioma) bajo un lock:
+While `record_user_audio_vad` captures, a background worker ([`partial_stt.py`](partial_stt.py)) reuses the Whisper **`tiny`** model (the same one as language detection) under a lock:
 
-1. Cada chunk de voz se añade a un buffer PCM compartido (`feed`).
-2. Cada ~**800 ms** (`PARTIAL_STT_INTERVAL_MS`), si hay al menos ~**0.8 s** de audio (`PARTIAL_STT_MIN_AUDIO_SEC`) y no hay otra transcripción en curso, corre `tiny.transcribe` sobre una **copia** del buffer.
-3. Si el texto cambia, imprime una línea distinta del final:
+1. Each speech chunk is appended to a shared PCM buffer (`feed`).
+2. Every ~**800 ms** (`PARTIAL_STT_INTERVAL_MS`), if there is at least ~**0.8 s** of audio (`PARTIAL_STT_MIN_AUDIO_SEC`) and no other transcription is running, it runs `tiny.transcribe` on a **copy** of the buffer.
+3. If the text changes, it prints a line distinct from the final one:
 
 ```text
 [You~]: open cursor please
 [You~]: open cursor in this project
 ```
 
-4. Al cortar el VAD, el worker hace **`stop` + join** antes de devolver el PCM. Luego el camino normal (`small`) produce el `[You]:` autoritativo.
-5. Resumen de coste: `[partial_stt]: calls=N total_ms=M`, y en la línea `[perf]` del turno: `partial_n` / `partial_ms` (junto a `stt`).
+4. When the VAD cuts, the worker does **`stop` + join** before returning the PCM. Then the normal path (`small`) produces the authoritative `[You]:`.
+5. Cost summary: `[partial_stt]: calls=N total_ms=M`, and in the turn's `[perf]` line: `partial_n` / `partial_ms` (next to `stt`).
 
 ```text
-Mic → VAD ──feed──► buffer PCM ──tick──► tiny → [You~]: …
+Mic → VAD ──feed──► PCM buffer ──tick──► tiny → [You~]: …
          │                                    (best-effort)
-         └─ silencio → stop worker → small → [You]: … → LLM
+         └─ silence → stop worker → small → [You]: … → LLM
 ```
 
-#### Qué no hace
+#### What it doesn't do
 
-- **No** sustituye el transcript final.
-- **No** arranca el LLM con el texto parcial (no hay prefetch).
-- **No** publica MQTT ni anima el HUD del desktop (el bridge sigue mirando `[You]:` / `[Kimmi]:`; `[You~]:` es inerte para el estado).
-- Si un tick tarda más que el intervalo, el siguiente se **salta** (no encola): el hilo de captura nunca espera a Whisper.
+- It does **not** replace the final transcript.
+- It does **not** start the LLM with the partial text (no prefetch).
+- It does **not** publish MQTT nor animate the desktop HUD (the bridge still watches `[You]:` / `[Kimmi]:`; `[You~]:` is inert for the state).
+- If a tick takes longer than the interval, the next one is **skipped** (not queued): the capture thread never waits for Whisper.
 
-#### A/B y contención de GPU
+#### A/B and GPU contention
 
-Compara la misma frase con flag off/on mirando `[perf]`: `stt`, `ttfa`, `llm_ttft`, y con el flag on también `partial_n` / `partial_ms`. Si con el flag on el `stt` final sube mucho, es señal de pelea por la GPU entre `tiny` (parciales) y `small` (final); el diseño actual prioriza aislamiento por lock + join, no un segundo modelo en VRAM.
+Compare the same sentence with the flag off/on looking at `[perf]`: `stt`, `ttfa`, `llm_ttft`, and with the flag on also `partial_n` / `partial_ms`. If the final `stt` rises a lot with the flag on, it signals a GPU fight between `tiny` (partials) and `small` (final); the current design favors isolation through lock + join, not a second model in VRAM.
 
-### Markers de stdout relacionados
+### Related stdout markers
 
-| Marker | Significado |
+| Marker | Meaning |
 |--------|-------------|
-| `[VAD]:` | Inicio/fin de habla o timeout de escucha |
-| `[You~]:` | Hipótesis parcial (solo con `KIMMI_PARTIAL_STT=1`) |
-| `[You]:` | Transcript final del turno |
-| `[partial_stt]:` | Resumen de llamadas / ms del worker parcial |
-| `[perf]` | Latencias del turno (`stt`, `partial_*`, …); inerte para el HUD |
+| `[VAD]:` | Speech start/end or listening timeout |
+| `[You~]:` | Partial hypothesis (only with `KIMMI_PARTIAL_STT=1`) |
+| `[You]:` | Final transcript of the turn |
+| `[partial_stt]:` | Summary of calls / ms of the partial worker |
+| `[perf]` | Turn latencies (`stt`, `partial_*`, …); inert for the HUD |
 
-Detalle de latencia del pipeline de voz: [`ROADMAP.md`](ROADMAP.md).
+Voice pipeline latency details: [`ROADMAP.md`](ROADMAP.md).
 
 ---
 
-## Memoria de Kimmi
+## Kimmi's memory
 
-Kimmi combina **dos memorias** distintas. Confundirlas es la causa habitual de “¿por qué no se acuerda?”.
+Kimmi combines **two** distinct memories. Mixing them up is the usual cause of "why doesn't it remember?".
 
-| Capa | Dónde vive | Qué guarda | Duración |
+| Layer | Where it lives | What it keeps | Duration |
 |------|------------|------------|----------|
-| Corto plazo | Lista en RAM (`conversation_history`) | Últimos turnos user/assistant | Solo la sesión activa (~6 pares; `HISTORY_MAX_TURNS`) |
-| Largo plazo | ChromaDB en [`memory/`](memory/) | Hechos durables (IP, preferencias, hardware, proyecto…) | Entre reinicios y sesiones |
+| Short term | List in RAM (`conversation_history`) | Last user/assistant turns | Only the active session (~6 pairs; `HISTORY_MAX_TURNS`) |
+| Long term | ChromaDB in [`memory/`](memory/) | Durable facts (IP, preferences, hardware, project…) | Across restarts and sessions |
 
-El corto plazo alimenta el LLM como historial de chat. El largo plazo es un **RAG** clásico: embeber → buscar por similitud → inyectar bullets en el mensaje del usuario (no en el system prompt, para no romper el KV cache de Ollama).
+The short term feeds the LLM as chat history. The long term is a classic **RAG**: embed → search by similarity → inject bullets into the user message (not into the system prompt, so as not to break Ollama's KV cache).
 
 ### Stack
 
-- **Almacén:** ChromaDB (`PersistentClient`), colección `kimmi_knowledge`, espacio cosine.
-- **Embeddings:** Ollama + `nomic-embed-text` (`keep_alive=24h`). Hay que tener el modelo: `ollama pull nomic-embed-text`.
-- **Código:** [`tools/memory.py`](tools/memory.py) (CRUD + RAG), [`tools/soft_memory.py`](tools/soft_memory.py) (auto-guardado), [`tools/remember_fact.py`](tools/remember_fact.py) (tool explícita).
-- **Metadata por hecho:** `category`, `created_at`, `source` (`explicit` \| `soft_auto`).
+- **Store:** ChromaDB (`PersistentClient`), collection `kimmi_knowledge`, cosine space.
+- **Embeddings:** Ollama + `nomic-embed-text` (`keep_alive=24h`). You need the model: `ollama pull nomic-embed-text`.
+- **Code:** [`tools/memory.py`](tools/memory.py) (CRUD + RAG), [`tools/soft_memory.py`](tools/soft_memory.py) (auto-save), [`tools/remember_fact.py`](tools/remember_fact.py) (explicit tool).
+- **Metadata per fact:** `category`, `created_at`, `source` (`explicit` \| `soft_auto`).
 
-### Lectura (RAG, cada turno)
+### Reading (RAG, every turn)
 
-Antes del LLM, en el camino caliente:
+Before the LLM, on the hot path:
 
-1. Gates baratos: query muy corta, saludos/`rag_skip_re`, o colección vacía → no se paga embedding (`rag≈0`).
-2. Si hay datos: embedding de lo que dijo el usuario + top‑k en Chroma (hasta 3).
-3. Filtro por distancia cosine (`MAX_DISTANCE ≈ 0.45`) y margen respecto al mejor hit.
-4. El bloque se pega al **mensaje de usuario** (“Relevant memories retrieved…”).
+1. Cheap gates: very short query, greetings/`rag_skip_re`, or empty collection → no embedding is paid for (`rag≈0`).
+2. If there is data: embedding of what the user said + top-k in Chroma (up to 3).
+3. Filter by cosine distance (`MAX_DISTANCE ≈ 0.45`) and margin relative to the best hit.
+4. The block is appended to the **user message** ("Relevant memories retrieved…").
 
-Preguntar *“¿Cuál es la IP de la Pi?”* es charla normal: **no** llama tools; responde con lo que el RAG inyectó (si hay hit).
+Asking *"What's the Pi's IP?"* is normal chat: it does **not** call tools; it answers with what the RAG injected (if there's a hit).
 
-### Escritura: dos caminos
+### Writing: two paths
 
 ```text
-Usuario menciona un hecho
+User mentions a fact
         │
-        ├─ “Recuerda que…” / confirma oferta sensible
-        │     → intent/tool remember_fact (+ confirmación por voz)
+        ├─ "Remember that…" / confirms a sensitive offer
+        │     → intent/tool remember_fact (+ voice confirmation)
         │     → Chroma (source=explicit)
         │
-        └─ Hecho durable de bajo riesgo, sin pedirlo
-              → responde normal (TTS)
-              → en background: soft-auto → Chroma (source=soft_auto)
+        └─ Durable, low-risk fact, not asked for
+              → normal reply (TTS)
+              → in the background: soft-auto → Chroma (source=soft_auto)
 ```
 
-#### 1) Explícito — `remember_fact`
+#### 1) Explicit — `remember_fact`
 
-- El usuario pide guardar (*“recuerda que…”*, *“anota que…”*) o confirma tras una oferta.
-- Siempre pide **confirmación por voz** (está en `ALWAYS_CONFIRM_TOOLS`).
-- Categorías tipicas del schema: `general`, `network`, `hardware`, `preference`, `project`.
+- The user asks to save (*"remember that…"*, *"note that…"*) or confirms after an offer.
+- It always asks for **voice confirmation** (it is in `ALWAYS_CONFIRM_TOOLS`).
+- Typical schema categories: `general`, `network`, `hardware`, `preference`, `project`.
 
-#### 2) Soft-auto (opción A, default on)
+#### 2) Soft-auto (option A, on by default)
 
-Tras el turno (TTS ya sonó), un worker de **1 hilo** (`ThreadPoolExecutor`, no el `JobManager`) puede guardar en silencio:
+After the turn (once the TTS has played), a **single-thread** worker (`ThreadPoolExecutor`, not the `JobManager`) may save silently:
 
-1. **Gate** (sin LLM): texto corto (menos de ~20 chars), cierre/saludo, secreto detectado, o sin señales de dato estable (IP, “mi/my”, preferencias, hardware, números…) → no hace nada.
-2. **Extractor:** `qwen2.5:7b` devuelve JSON con 0–2 hechos; solo parafrasea al **usuario**; categorías allowlist `preference|network|hardware|project|general`.
-3. **Filtros:** secretos por regex, groundedness mínima, longitud.
-4. **Dedup:** si ya hay un vecino con distancia ≤ `0.25`, no escribe.
-5. **Write** en Chroma con `source=soft_auto`. Solo logs (`[Memory]: soft-auto saved|skipped|…`); **nunca habla**.
+1. **Gate** (no LLM): short text (under ~20 chars), closing/greeting, detected secret, or no signs of a stable fact (IP, "my/mi", preferences, hardware, numbers…) → does nothing.
+2. **Extractor:** `qwen2.5:7b` returns JSON with 0–2 facts; it only paraphrases the **user**; allowlisted categories `preference|network|hardware|project|general`.
+3. **Filters:** secrets by regex, minimum groundedness, length.
+4. **Dedup:** if there is already a neighbor at distance ≤ `0.25`, it doesn't write.
+5. **Write** to Chroma with `source=soft_auto`. Logs only (`[Memory]: soft-auto saved|skipped|…`); it **never speaks**.
 
-No corre en cierres, cambio de idioma, ni si ese turno ya guardó con `remember_fact`. Kill-switch: `KIMMI_SOFT_MEMORY=0` (también `false` / `no` / `off`).
+It doesn't run on closings, language switches, or if that turn already saved with `remember_fact`. Kill switch: `KIMMI_SOFT_MEMORY=0` (also `false` / `no` / `off`).
 
-### Secretos y privacidad
+### Secrets and privacy
 
-Soft-auto **no** guarda passwords, PINs, API keys, tokens, etc. (prompt del extractor + regex). Para eso el modelo puede ofrecer recordar y, si el usuario acepta, pasa por `remember_fact` con confirmación.
+Soft-auto does **not** save passwords, PINs, API keys, tokens, etc. (extractor prompt + regex). For those, the model may offer to remember and, if the user accepts, it goes through `remember_fact` with confirmation.
 
-Hoy **no** hay tool de “olvida X” / listar memorias. En desarrollo: borrar el contenido de `memory/` (salvo `.gitkeep`) resetea la base.
+Today there is **no** "forget X" / list-memories tool. During development: deleting the contents of `memory/` (except `.gitkeep`) resets the database.
 
-### Requisitos y límites
+### Requirements and limits
 
-- Paquete `chromadb` + Ollama con `nomic-embed-text`.
-- Embeddings anglocéntricos: el recall cross-lingual (hecho en ES, pregunta en EN) puede degradarse; migrar a un embedder multilingüe implicaría reindexar.
-- No indexa PDFs, el repo ni el historial entero: solo hechos que entran por soft-auto o `remember_fact`.
-- El research agent (SearXNG) es otro canal; no usa Chroma.
+- `chromadb` package + Ollama with `nomic-embed-text`.
+- English-centric embeddings: cross-lingual recall (fact in ES, question in EN) may degrade; moving to a multilingual embedder would mean reindexing.
+- It doesn't index PDFs, the repo or the whole history: only facts that come in through soft-auto or `remember_fact`.
+- The research agent (SearXNG) is a different channel; it doesn't use Chroma.
 
-### Ejemplos rápidos
+### Quick examples
 
-| Dices | Qué pasa |
+| You say | What happens |
 |-------|----------|
-| *“La IP de la Pi es 192.168.1.50”* | Soft-auto puede guardarlo en background; luego *“¿cuál es la IP?”* → RAG |
-| *“Recuerda que la IP es …”* | `remember_fact` + confirmación por voz |
-| *“Mi password del lab es …”* | Soft-auto no guarda; puede ofrecer y pedir confirmación |
-| *“Hola”* / *“gracias”* | Sin extractor ni RAG caro (gates) |
+| *"The Pi's IP is 192.168.1.50"* | Soft-auto may save it in the background; later *"what's the IP?"* → RAG |
+| *"Remember that the IP is …"* | `remember_fact` + voice confirmation |
+| *"My lab password is …"* | Soft-auto doesn't save it; it may offer and ask for confirmation |
+| *"Hi"* / *"thanks"* | No extractor or costly RAG (gates) |
 
 ---
 
-## Qué puedes pedirle (guía de uso)
+## What you can ask (usage guide)
 
-Habla en lenguaje natural. No hace falta el nombre exacto de la tool.
+Speak in natural language, in English or Spanish. You don't need the exact tool name.
 
-### Web, jobs, research y competencia
+### Web, jobs, research and competition
 
-- *“Busca el clima de mañana”* / *“¿Qué noticias hay de …?”* → `web_search` (SearXNG)
-- *“Investiga sobre X y haz un resumen”* → provider → `start_research`
-- *“Analizame la competencia de X”* → provider → `start_competition_analysis`
-- *“Corre un job demo de treinta segundos”* → `run_demo_long_job`
-- *“¿Cómo va el job?”* / *“Léeme el resumen”* → `list_jobs` / `get_job_status` / `read_job_result`
+- *"Look up tomorrow's weather"* / *"What's the news about …?"* → `web_search` (SearXNG)
+- *"Research X and give me a summary"* → provider → `start_research`
+- *"Analyze the competition of X"* → provider → `start_competition_analysis`
+- *"Run a thirty-second demo job"* → `run_demo_long_job`
+- *"How's the job going?"* / *"Read me the summary"* → `list_jobs` / `get_job_status` / `read_job_result`
 
-### Memoria
+### Memory
 
-Detalle completo en [Memoria de Kimmi](#memoria-de-kimmi). Resumen:
+Full details in [Kimmi's memory](#kimmis-memory). Summary:
 
-- Soft-auto guarda preferencias / IPs / hardware / proyecto sin que lo pidas (`KIMMI_SOFT_MEMORY=0` para apagar).
-- *“Recuerda que …”* → `remember_fact` (confirmación).
-- *“¿Cuál es la IP de la Pi?”* → RAG, sin tool.
-- Secretos no van por soft-auto.
+- Soft-auto saves preferences / IPs / hardware / project without you asking (`KIMMI_SOFT_MEMORY=0` to turn it off).
+- *"Remember that …"* → `remember_fact` (confirmation).
+- *"What's the Pi's IP?"* → RAG, no tool.
+- Secrets don't go through soft-auto.
 
-### Archivos y código
+### Files and code
 
-- *“Lista lo que hay en la carpeta tools”* → `list_directory`
-- *“Lee los archivos de notas”* → `read_directory_files`
-- *“Escribe un README en borrador.md con …”* → `write_file` (confirmación)
-- *“Busca la función launch_app en el código”* → `search_codebase` (`text` / `regex`)
-- *“¿En qué archivos se menciona Docker?”* → `search_codebase` (`files_only`)
-- *“Busca código relacionado con el portapapeles”* → `search_codebase` (`semantic`)
+- *"List what's in the tools folder"* → `list_directory`
+- *"Read the notes files"* → `read_directory_files`
+- *"Write a README in draft.md with …"* → `write_file` (confirmation)
+- *"Find the launch_app function in the code"* → `search_codebase` (`text` / `regex`)
+- *"Which files mention Docker?"* → `search_codebase` (`files_only`)
+- *"Find code related to the clipboard"* → `search_codebase` (`semantic`)
 
-### Entorno de trabajo
+### Work environment
 
-- *“Abre Cursor en este proyecto”* / *“Abre VS Code”* → `launch_app` (confirmación)
-- *“Enfoca el navegador”* → `focus_window`
-- *“Abre el navegador con el perfil de trabajo”* → `launch_app` + `profile=work`
-- Alias de workspace: `assistant` apunta al proyecto (configurable por env)
+- *"Open Cursor in this project"* / *"Open VS Code"* → `launch_app` (confirmation)
+- *"Focus the browser"* → `focus_window`
+- *"Open the browser with the work profile"* → `launch_app` + `profile=work`
+- Workspace alias: `assistant` points to the project (configurable by env)
 
-### Portapapeles y cálculos
+### Desktop tools on macOS
 
-- *“¿Qué hay en el portapapeles?”* / *“Copia este texto …”* → `manage_clipboard`
-- *“Añade al portapapeles …”* / *“Limpia el portapapeles”* / *“Historial del portapapeles”*
-- *“Pasa 25 grados Celsius a Fahrenheit”* → `exec_python_repl`
+- `launch_app` uses `open -a`: VS Code, Cursor, the first installed of Chrome, Brave,
+  Edge, Firefox or Safari, and iTerm or Terminal. `KIMMI_<APP>_PATH` accepts an app
+  name (`Arc`), an `.app` bundle or an executable. The `work` profile
+  (`KIMMI_BROWSER_PROFILE_WORK`, default `Profile 1`; see `chrome://version` for
+  yours) works on Chromium browsers only.
+- `focus_window` with an `app_id` brings the app forward with no permission needed.
+  By window title it goes through System Events and needs the **Accessibility**
+  permission (System Settings → Privacy & Security → Accessibility) for the app that
+  runs Kimmi (Terminal, iTerm or the desktop app's Python); without it Kimmi says so.
+- The clipboard uses `pyperclip` (pbcopy/pbpaste).
+- On Linux, `focus_window` isn't implemented and is not offered to the LLM.
 
-### Proyectos nuevos
+### Clipboard and calculations
 
-- *“Crea un proyecto FastAPI llamado api-demo”* → `scaffold_project` (confirmación)  
-  Plantillas: `python`, `nodejs`, `nextjs`, `micropython`, `fastapi`, `esp32`  
-  Opcional: `open_in` Cursor/VS Code
+- *"What's on the clipboard?"* / *"Copy this text …"* → `manage_clipboard`
+- *"Append to the clipboard …"* / *"Clear the clipboard"* / *"Clipboard history"*
+- *"Convert 25 degrees Celsius to Fahrenheit"* → `exec_python_repl`
+
+### New projects
+
+- *"Create a FastAPI project called api-demo"* → `scaffold_project` (confirmation)  
+  Templates: `python`, `nodejs`, `nextjs`, `micropython`, `fastapi`, `esp32`  
+  Optional: `open_in` Cursor/VS Code
 
 ### Docker (debug)
 
-- *“Lista los contenedores”* → `list`
-- *“Muéstrame los últimos logs de mi-contenedor”* → `logs`
-- *“¿Cuánta CPU/memoria usan?”* → `stats`
-- *“Inspecciona / reinicia X”* → `inspect` / `restart` / `start` / `top`  
-  (`start` / `restart` / compose up-down piden confirmación)
-- Compose (dentro del sandbox): *“Levanta el compose”*, *“logs del servicio web”*, *“baja el stack”*
+- *"List the containers"* → `list`
+- *"Show me the latest logs of my-container"* → `logs`
+- *"How much CPU/memory are they using?"* → `stats`
+- *"Inspect / restart X"* → `inspect` / `restart` / `start` / `top`  
+  (`start` / `restart` / compose up-down ask for confirmation)
+- Compose (inside the sandbox): *"Bring up the compose"*, *"logs of the web service"*, *"take down the stack"*
 
-### Documentación
+### Documentation
 
-- *“Resúmeme la docs de FastAPI sobre dependency injection”* → `fetch_web_docs`  
-- Alias: `python`, `nextjs`, `react`, `docker`, `micropython`, `tailwind`, `kicad`, …
+- *"Summarize the FastAPI docs on dependency injection"* → `fetch_web_docs`  
+- Aliases: `python`, `nextjs`, `react`, `docker`, `micropython`, `tailwind`, `kicad`, …
 
-### Agente Cursor
+### Cursor agent
 
-- *“Refactoriza X con el agente de Cursor”* → `run_cursor_agent` (confirmación)  
-  Requiere `CURSOR_API_KEY`. Respuesta breve por defecto (mejor para TTS).
+- *"Refactor X with the Cursor agent"* → `run_cursor_agent` (confirmation)  
+  Requires `CURSOR_API_KEY`. Short answer by default (better for TTS).
 
-### Idioma
+### Language
 
-- *“Let’s speak in English”* / *“Habla en español”* → cambio de locale
-- Detección automática opcional (`LANG_AUTO_DETECT_ENABLED`) con histéresis
+- *"Let's speak in English"* / *"Habla en español"* → locale switch
+- Optional automatic detection (`LANG_AUTO_DETECT_ENABLED`) with hysteresis
 
 ---
 
-## Estructura del repo (resumen)
+## Repo structure (summary)
 
 ```text
-assistant.py          # Bucle: audio + chat/tools + jobs announce + TTS
+assistant.py          # Loop: audio + chat/tools + job announcements + TTS
 audio_out.py          # Sink, barge-in, streaming TTS
-partial_stt.py        # Rolling STT parcial (flag KIMMI_PARTIAL_STT)
-clip_cache.py         # Frases fijas pre-sintetizadas (acks, fillers)
-locale_config.py      # ES/EN: frases, regex de cierre, STT prompts
-mqtt_bus.py           # Publicación MQTT (pipeline / notify / jobs)
-jobs.py               # JobManager + cola de avisos
-perf.py               # Marcas de latencia por turno
+partial_stt.py        # Rolling partial STT (flag KIMMI_PARTIAL_STT)
+clip_cache.py         # Pre-synthesized fixed phrases (acks, fillers)
+locale_config.py      # ES/EN: phrases, closing regexes, STT prompts
+mqtt_bus.py           # MQTT publishing (pipeline / notify / jobs)
+jobs.py               # JobManager + notification queue
+perf.py               # Per-turn latency marks
+device.py             # CPU/GPU choice for Whisper and Kokoro
+llm/                  # LLM providers (Ollama, Claude) and model config
 tools/
-  intent.py           # Router opcional + confirmación
+  intent.py           # Optional router + confirmation
   registry.py         # Schemas, handlers, system prompt
-  connectivity.py     # Probe de red
+  connectivity.py     # Network probe
   web_search.py       # SearXNG
-  web_fetch.py        # Fetch de páginas públicas
+  web_fetch.py        # Fetching public pages
   llm_cloud.py        # Ollama / Claude / ChatGPT (jobs)
   research_agent.py   # start_research + worker
   competition_agent.py
@@ -524,49 +639,61 @@ tools/
   …                   # apps, files, docker, clipboard, etc.
 memory/               # ChromaDB (gitignored)
 .kimmi_cache/         # Jobs, clips, docs cache
-kokoro/               # Modelos TTS
+kokoro/               # TTS models
 ```
 
-Roadmaps: [`ROADMAP.md`](ROADMAP.md) (voz/core), [`ROADMAP_2.md`](ROADMAP_2.md) (MQTT, web, research, competencia).
+Roadmaps: [`ROADMAP.md`](ROADMAP.md) (voice/core), [`ROADMAP_2.md`](ROADMAP_2.md) (MQTT, web, research, competition), [`ROADMAP_3.md`](ROADMAP_3.md) (model-agnostic LLM, macOS).
 
 ---
 
 ## Tests (evals)
 
-Scripts en [`tests/`](tests/) que llaman a los modelos reales y puntúan el comportamiento. Úsalos **antes y después** de tocar un prompt, el schema de una tool, un modelo o Whisper, y compara los números.
+Scripts in [`tests/`](tests/) that call the real models and score the behavior. Use them **before and after** touching a prompt, a tool schema, a model or Whisper, and compare the numbers.
 
-| Script | Qué mide |
+| Script | What it measures |
 |---|---|
-| `tests/eval_intent.py` | Atajo de charla (sin LLM) + clasificador de intents. Separa frases parecidas a los ejemplos del prompt de frases nuevas, para detectar si el prompt solo "memoriza". |
-| `tests/eval_tools.py` | Turno de tools completo (reescritura de follow-ups, llamadas forzadas): tool correcta y argumentos correctos. Ejecuta la calculadora y la traducción de `find_object` para comprobar el resultado final. |
-| `tests/eval_stt.py` | WER y latencia de Whisper por tamaño. Usa frases sintetizadas con Kokoro y, si existen, tus grabaciones en `tests/audio/` (`es_algo.wav` + `es_algo.txt`, 16 kHz mono). |
+| `tests/eval_intent.py` | Chat shortcut (no LLM) + intent classifier. Separates phrases similar to the prompt's examples from new phrases, to detect whether the prompt only "memorizes". |
+| `tests/eval_tools.py` | Full tools turn (follow-up rewriting, forced calls): right tool and right arguments. Runs the calculator and the `find_object` translation to check the final result. |
+| `tests/eval_stt.py` | Whisper WER and latency by size. Uses phrases synthesized with Kokoro and, if present, your recordings in `tests/audio/` (`es_something.wav` + `es_something.txt`, 16 kHz mono). |
+| `tests/test_llm_anthropic.py` | Offline unit tests of the Claude provider's translation (no key, no tokens). |
+| `tests/test_llm_switching.py` | Offline unit tests of roles, the provider switch, the local fallback and the voice command. |
+| `tests/test_platform_support.py` | Offline unit tests of the platform layer: launch argv per OS, macOS focus, hidden tools. |
+| `tests/smoke_claude.py` | Live check of the Claude provider (needs `ANTHROPIC_API_KEY`; costs a few cents). |
 
-Desde `engine/`:
+From `engine/`:
 
-```bash
+```powershell
+# Windows
 proj-env\Scripts\python.exe tests\eval_intent.py
 proj-env\Scripts\python.exe tests\eval_tools.py --model qwen2.5:14b
 proj-env\Scripts\python.exe tests\eval_stt.py --sizes medium small
 ```
 
-`eval_intent.py` y `eval_tools.py` devuelven código 1 si algún caso falla.
+```bash
+# macOS
+proj-env/bin/python tests/eval_intent.py
+proj-env/bin/python tests/eval_tools.py --model claude-opus-5-5
+proj-env/bin/python -m unittest tests.test_llm_anthropic tests.test_llm_switching tests.test_platform_support
+```
+
+`eval_intent.py` and `eval_tools.py` exit with code 1 if any case fails.
 
 ---
 
-## Consejos de uso
+## Usage tips
 
-1. **Frases claras y una intención por turno** — el VAD corta al silencio; evita monólogos largos.
-2. **Nombres concretos** — contenedores, carpetas y apps (“Cursor”, no “el editor”) mejoran el function calling.
-3. **Sandbox** — fuera de `ALLOWED_DATA_ROOT`, Kimmi dirá que no puede.
-4. **GPU** — Whisper `small` + CUDA/`float16` (`medium` es algo más preciso pero usa ~1,1 GB más; mídelo con `tests/eval_stt.py`). Si falta VRAM, baja a CPU/`int8`. El `tiny` (idioma / parciales) ya está cargado en el boot.
-5. **Voz** — sin markdown a propósito (TTS). Si el 14B tarda, deberías oír un filler (“Déjame comprobarlo” / “Let me check that”).
-6. **Confirmación** — “sí” / “dale” o “no” / “cancelar”.
-7. **SearXNG** — sin él fallan web search, research y competencia (errores controlados, sin inventar).
-8. **Micrófono** — habla tras el acuse (si lo hay); buen audio ayuda mucho al STT.
-9. **STT parcial** — `KIMMI_PARTIAL_STT=1` para ver `[You~]:` mientras hablas; el LLM sigue usando solo el `[You]:` final.
+1. **Clear sentences and one intent per turn** — the VAD cuts on silence; avoid long monologues.
+2. **Concrete names** — containers, folders and apps ("Cursor", not "the editor") improve function calling.
+3. **Sandbox** — outside `ALLOWED_DATA_ROOT`, Kimmi will say it can't.
+4. **GPU** — Whisper `small` + CUDA/`float16` (`medium` is somewhat more accurate but uses ~1.1 GB more; measure it with `tests/eval_stt.py`). If VRAM runs short, drop to CPU/`int8`. The `tiny` model (language / partials) is already loaded at boot.
+5. **Voice** — no markdown on purpose (TTS). If the tools turn takes a while, you should hear a filler ("Déjame comprobarlo" / "Let me check that").
+6. **Confirmation** — "yes" / "go ahead" or "no" / "cancel" (also "sí" / "dale" / "cancelar").
+7. **SearXNG** — without it, web search, research and competition analysis fail (controlled errors, nothing made up).
+8. **Microphone** — speak after the ack (if any); good audio helps the STT a lot.
+9. **Partial STT** — `KIMMI_PARTIAL_STT=1` to see `[You~]:` while you speak; the LLM still uses only the final `[You]:`.
 
 ---
 
-## Licencia / estado
+## License / status
 
-Proyecto experimental de asistente local. Las tools y allowlists están pensadas para productividad personal con límites explícitos de seguridad; amplíalas con cuidado.
+Experimental local assistant project. The tools and allowlists are meant for personal productivity with explicit safety limits; extend them with care.

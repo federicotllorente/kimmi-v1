@@ -70,7 +70,7 @@ EN = Locale(
         "Their name is {name}. "
         "Examples: open the browser, open Cursor, open VS Code, open the terminal, "
         "list the files, read the tools folder, write a file, "
-        "search the code, Docker, container logs, clipboard, "
+        "search the code, Docker, container logs, clipboard, use Claude, use the local model, "
         "remember that the IP is, what IP does the Raspberry have, "
         "what is seventeen times twenty-three, FastAPI documentation, "
         "hey how are you, cancel, yes confirm. "
@@ -134,6 +134,17 @@ EN = Locale(
         "job_read_declined": "Okay. Ask me anytime if you want the summary.",
         "job_no_result": "I don't have a summary for that job.",
         "job_summary_more": "That's the short version. Ask if you want more detail.",
+        # LLM provider switch (ROADMAP_3 phase C)
+        "llm_switched_claude": "Done, I'm using Claude now.",
+        "llm_switched_local": "Done, I'm using the local model now.",
+        "llm_already_claude": "I'm already using Claude.",
+        "llm_already_local": "I'm already using the local model.",
+        "llm_claude_unavailable": "I can't use Claude: there's no API key set up. I'll stay local.",
+        "llm_status": "I'm using {provider}: {model}.",
+        "llm_name_claude": "Claude",
+        "llm_name_local": "the local model",
+        "llm_fallback": "Claude isn't responding, so I'll answer locally.",
+        "llm_refused": "Claude declined that one, so I'll answer locally.",
     },
     confirm={
         "launch_app_path": "I'm going to open {app} in {path}. Confirm?",
@@ -271,7 +282,7 @@ ES = Locale(
         "Se llama {name}. "
         "Ejemplos: abre el navegador, abre Cursor, abre VS Code, abre la terminal, "
         "lista los archivos, lee la carpeta tools, escribe un archivo, "
-        "busca en el código, Docker, logs del contenedor, portapapeles, "
+        "busca en el código, Docker, logs del contenedor, portapapeles, usa Claude, usa el modelo local, "
         "recuerda que la IP es, qué IP tiene la Raspberry, "
         "cuánto es diecisiete por veintitrés, documentación de FastAPI, "
         "hola qué tal, cancela, sí confirma. "
@@ -333,6 +344,16 @@ ES = Locale(
         "job_read_declined": "Vale. Cuando quieras, pedime el resumen.",
         "job_no_result": "No tengo un resumen para ese trabajo.",
         "job_summary_more": "Eso es lo corto. Pedime más detalle si querés.",
+        "llm_switched_claude": "Listo, ahora uso Claude.",
+        "llm_switched_local": "Listo, ahora uso el modelo local.",
+        "llm_already_claude": "Ya estoy usando Claude.",
+        "llm_already_local": "Ya estoy usando el modelo local.",
+        "llm_claude_unavailable": "No puedo usar Claude: no hay una API key configurada. Sigo en local.",
+        "llm_status": "Estoy usando {provider}: {model}.",
+        "llm_name_claude": "Claude",
+        "llm_name_local": "el modelo local",
+        "llm_fallback": "Claude no responde, así que contesto en local.",
+        "llm_refused": "Claude no quiso responder eso, así que contesto en local.",
     },
     confirm={
         "launch_app_path": "Voy a abrir {app} en {path}. ¿Confirmas?",
@@ -485,6 +506,40 @@ SWITCH_TO_RE: Dict[str, Pattern[str]] = {
         r")"
     ),
 }
+
+
+# LLM provider commands (ROADMAP_3 phase C). Global like SWITCH_TO_RE: the user
+# may ask in either language. Whisper often hears "Claude" as "cloud"/"clod".
+_CLAUDE = r"cl(?:aude?|oud|ode|od)"
+_LOCAL = r"(?:the\s+|el\s+|lo\s+)?(?:local(?:\s+model)?|modelo\s+local|ollama)"
+# The command must end the sentence ("use the local file" is not a switch).
+_END = r"(?=\s*(?:[.,!?¡¿]|please|now|por\s+favor|ahora|$))"
+_SWITCH_VERBS = (
+    r"(?:use|switch\s+to|change\s+to|go\s+(?:back\s+)?to|talk\s+to"
+    r"|usa|usá|cambia\s+al?|cambiá\s+al?|pasa\s+al?|pasá\s+al?|pasate\s+al?"
+    r"|vuelve\s+al?|volvé\s+al?)"
+)
+LLM_COMMAND_RE: Dict[str, Pattern[str]] = {
+    "claude": re.compile(rf"(?i)\b{_SWITCH_VERBS}\s+{_CLAUDE}\b{_END}"),
+    "local": re.compile(rf"(?i)(?:\b{_SWITCH_VERBS}\s+{_LOCAL}\b|\bgo\s+local\b){_END}"),
+    "status": re.compile(
+        r"(?i)(?:"
+        r"\b(?:what|which)\s+(?:llm|model)\s+(?:are\s+you\s+(?:using|running(?:\s+on)?)|is\s+(?:this|running))\b"
+        r"|\bqu[eé]\s+modelo\s+(?:est[aá]s\s+usando|us[aá]s|eres|sos|est[aá]\s+corriendo)\b"
+        r")"
+    ),
+}
+
+
+def match_llm_command(text: str) -> Optional[str]:
+    """"claude" / "local" for a provider switch, "status" for a question, else None."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return None
+    for command, pattern in LLM_COMMAND_RE.items():
+        if pattern.search(cleaned):
+            return command
+    return None
 
 
 def resolve(code: Optional[str]) -> Locale:

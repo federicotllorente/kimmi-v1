@@ -48,9 +48,17 @@ def find_mosquitto_bin() -> Optional[Path]:
             Path(r"C:\Program Files\mosquitto\mosquitto.exe"),
             Path(r"C:\Program Files (x86)\mosquitto\mosquitto.exe"),
         ]
-        for candidate in candidates:
-            if candidate.exists():
-                return candidate
+    elif sys.platform == "darwin":
+        # Homebrew installs the broker in sbin/, which is usually not on PATH
+        candidates = [
+            Path("/opt/homebrew/sbin/mosquitto"),  # Apple Silicon
+            Path("/usr/local/sbin/mosquitto"),  # Intel
+        ]
+    else:
+        candidates = []
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
     return None
 
 

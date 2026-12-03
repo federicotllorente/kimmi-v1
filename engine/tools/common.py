@@ -47,7 +47,7 @@ def glob_to_re(glob_pat: str) -> Optional[Pattern]:
 
 
 def filter_safe_dirnames(dirpath: str, dirnames: list, allowed_root: str) -> None:
-    """Filtra dirnames in-place: skip ruidosos y fuera del sandbox."""
+    """Filter dirnames in place: skip noisy ones and those outside the sandbox."""
     safe = []
     for dirname in dirnames:
         if dirname in SKIP_DIR_NAMES:
@@ -91,7 +91,7 @@ def iter_safe_text_files(
 
 
 def ensure_cache_dir(allowed_root: str, *subdirs: str) -> str:
-    """Crea y devuelve {allowed_root}/.kimmi_cache[/subdirs]."""
+    """Create and return {allowed_root}/.kimmi_cache[/subdirs]."""
     path = os.path.join(os.path.realpath(allowed_root), CACHE_DIR_NAME, *subdirs)
     os.makedirs(path, exist_ok=True)
     return path

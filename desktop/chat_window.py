@@ -268,7 +268,7 @@ class ToolCard(HudFrame):
 
 
 class HeaderBar(QWidget):
-    """Top bar: KIMMI · CHAT on the left, pipeline state on the right."""
+    """Top bar: KIMMI · CHAT on the left, the model and pipeline state on the right."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -279,8 +279,15 @@ class HeaderBar(QWidget):
         row.addWidget(make_label("KIMMI", theme.title_font(15, 800), theme.CYAN))
         row.addWidget(make_label("CHAT", theme.title_font(11, 600), theme.MUTED))
         row.addStretch(1)
+        self.model = make_label("", theme.title_font(9), theme.MUTED)
+        row.addWidget(self.model)
         self.state = make_label("", theme.title_font(9), theme.MUTED)
         row.addWidget(self.state)
+
+    def set_model(self, text: str, color: QColor, tooltip: str = "") -> None:
+        self.model.setText(text)
+        self.model.setToolTip(tooltip)
+        self.model.setStyleSheet(f"color: {theme.css(color)}; background: transparent;")
 
     def set_state(self, text: str, color: QColor) -> None:
         self.state.setText(text)
@@ -376,6 +383,19 @@ class ChatWindow(QWidget):
     def set_connected(self, connected: bool) -> None:
         self._mqtt_connected = bool(connected)
         self._refresh_header()
+
+    def set_llm_state(self, state: Dict[str, Any]) -> None:
+        """Show which provider answers: kimmi/llm/state from the engine."""
+        active = str(state.get("active") or "")
+        serving = str(state.get("serving") or active)
+        models = state.get("models") or {}
+        tooltip = "\n".join(f"{role}: {model}" for role, model in models.items())
+        if active == "claude" and serving != "claude":
+            # Claude is selected but down: the replies come from the local model
+            self.header.set_model("CLAUDE ↓ LOCAL ·", theme.AMBER, tooltip)
+        elif active:
+            color = theme.CYAN if active == "claude" else theme.MUTED
+            self.header.set_model(f"{active.upper()} ·", color, tooltip)
 
     # ------------------------------------------------------------ internals
     def _refresh_header(self) -> None:

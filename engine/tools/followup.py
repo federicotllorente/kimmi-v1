@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List
 
-import ollama
+import llm
 
 _REWRITE_SYSTEM = (
     "You rewrite the LAST user message of a voice conversation into ONE complete, "
@@ -51,17 +51,17 @@ def rewrite_followup(earlier: List[str], last: str, model: str, num_ctx: int = 4
     conversation += f"\nLAST message: {last.strip()}"
 
     try:
-        response = ollama.chat(
-            model=model,
-            messages=[
+        response = llm.chat(
+            [
                 {"role": "system", "content": _REWRITE_SYSTEM},
                 {"role": "user", "content": conversation},
             ],
-            format=_REWRITE_FORMAT,
-            keep_alive="24h",
-            options={"num_ctx": num_ctx, "temperature": 0},
+            model=model,
+            json_schema=_REWRITE_FORMAT,
+            num_ctx=num_ctx,
+            temperature=0,
         )
-        request = str(json.loads(response["message"]["content"]).get("request") or "").strip()
+        request = str(json.loads(response.content).get("request") or "").strip()
     except Exception as exc:  # noqa: BLE001
         print(f"  [Follow-up]: rewrite failed ({exc}); using the original text")
         return last

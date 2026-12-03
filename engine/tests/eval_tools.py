@@ -115,7 +115,7 @@ CASES = [
 
 
 def main() -> int:
-    args = parse_args(__doc__.splitlines()[0], "LLM_MODEL")
+    args = parse_args(__doc__.splitlines()[0], "tools")
     num_ctx = engine_number("num_ctx")
     print(f"model: {args.model}  num_ctx: {num_ctx}")
 
@@ -137,18 +137,18 @@ def main() -> int:
         response = request_tool_call(
             messages, tools_for_intent(intent, schema), args.model, num_ctx
         )
-        calls = response["message"].get("tool_calls") or []
+        calls = response.tool_calls
         if not calls:
-            reply = (response["message"].get("content") or "")[:50]
+            reply = response.content[:50]
             return False, f"{text!r:<50} -> NO TOOL: {reply!r}"
 
-        function = calls[0]["function"]
-        tool_args = dict(function.get("arguments") or {})
-        if function["name"] != expected_tool:
-            return False, f"{text!r:<50} -> {function['name']} (expected {expected_tool})"
+        call = calls[0]
+        tool_args = dict(call.arguments)
+        if call.name != expected_tool:
+            return False, f"{text!r:<50} -> {call.name} (expected {expected_tool})"
 
         ok, detail = check_args(tool_args, args.model)
-        return ok, f"{text!r:<50} -> {function['name']} {tool_args} {detail}"
+        return ok, f"{text!r:<50} -> {call.name} {tool_args} {detail}"
 
     board = Scoreboard()
     board.run_group("tools turn", CASES, check)

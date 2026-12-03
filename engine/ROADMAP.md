@@ -1,640 +1,640 @@
-# Kimmi — Roadmap de internacionalización y latencia
+# Kimmi — Internationalization and latency roadmap
 
-> Documento de contexto. Recoge el análisis del motor, las decisiones tomadas y el
-> plan por tandas. Sirve como entrada para redactar los planes de las tandas 2–5
-> sin tener que volver a analizar el código desde cero.
+> Context document. It collects the analysis of the engine, the decisions made and the
+> plan by batches. It serves as input for drafting the plans for batches 2–5
+> without having to analyze the code from scratch again.
 >
-> Última actualización: 2026-08-10
+> Last updated: 2026-08-10
 
 ---
 
-## 1. Objetivo
+## 1. Goal
 
-Kimmi es un asistente de voz local (estilo Jarvis). Desde la tanda 3 soporta **inglés
-(default)** y **español** (`KIMMI_LANG`). Lo que queremos:
+Kimmi is a local voice assistant (Jarvis style). Since batch 3 it supports **English
+(default)** and **Spanish** (`KIMMI_LANG`). What we want:
 
-1. **Soportar inglés y español**, con **inglés como idioma por defecto**.
-2. Que suene **lo más natural posible** en ambos idiomas.
-3. Que **responda lo más rápido posible**, y cuando no pueda, que **dé señal de vida
-   mientras piensa** para que el usuario sienta que fue escuchado.
+1. **Support English and Spanish**, with **English as the default language**.
+2. Sound **as natural as possible** in both languages.
+3. **Reply as fast as possible**, and when it can't, **show signs of life
+   while it thinks** so the user feels heard.
 
-Conclusión del análisis: el idioma y la latencia son problemas **independientes**. Las
-tandas 1–2 atacaron la latencia; la 3 el idioma; la 4 el cambio explícito en caliente;
-la 5 el cambio automático por detección.
+Conclusion of the analysis: language and latency are **independent** problems.
+Batches 1–2 tackled latency; batch 3 the language; batch 4 the explicit hot switch;
+batch 5 the automatic switch by detection.
 
 ---
 
-## 2. Estado actual del pipeline
+## 2. Current state of the pipeline
 
 ```mermaid
 flowchart TD
-    Mic[Microfono] --> OWW["openWakeWord (hey_kee_me / kee_me)"]
+    Mic[Microphone] --> OWW["openWakeWord (hey_kee_me / kee_me)"]
     OWW -->|"trigger"| WakeCheck["speech_continues_after_wake"]
-    WakeCheck -->|"comando pegado"| Record
-    WakeCheck -->|"solo wake word"| Ack["speak_wake_ack (Kokoro en vivo)"]
+    WakeCheck -->|"attached command"| Record
+    WakeCheck -->|"wake word only"| Ack["speak_wake_ack (live Kokoro)"]
     Ack --> Record["record_user_audio_vad (Silero VAD)"]
     Record --> STT["transcribe_audio (faster-whisper medium, beam 5)"]
     STT --> Closing{"is_conversation_closing?"}
-    Closing -->|"si"| ClosingAck["speak_closing_ack"]
+    Closing -->|"yes"| ClosingAck["speak_closing_ack"]
     Closing -->|"no"| RAG["memory_db.search_memory (embedding + Chroma)"]
-    RAG --> Prompt["build_system_prompt (incluye memoria)"]
+    RAG --> Prompt["build_system_prompt (includes memory)"]
     Prompt --> Router{"ENABLE_INTENT_ROUTER"}
     Router -->|"False (default)"| Chat["_chat_reply -> qwen2.5:3b stream"]
-    Router -->|"True"| Intent["classify_intent -> chat o tools"]
+    Router -->|"True"| Intent["classify_intent -> chat or tools"]
     Chat --> TTS["tts_worker -> Kokoro -> sd.OutputStream"]
-    TTS --> Speaker[Altavoz]
+    TTS --> Speaker[Speaker]
 ```
 
-Archivos relevantes:
+Relevant files:
 
-- [`assistant.py`](assistant.py) — bucle principal: audio, VAD, STT, LLM, TTS, barge-in,
-  sesión conversacional. Es donde vive casi todo.
-- [`tools/registry.py`](tools/registry.py) — schemas de tools para Ollama, handlers y
+- [`assistant.py`](assistant.py) — main loop: audio, VAD, STT, LLM, TTS, barge-in,
+  conversational session. Almost everything lives here.
+- [`tools/registry.py`](tools/registry.py) — tool schemas for Ollama, handlers and
   `build_system_prompt`.
-- [`tools/intent.py`](tools/intent.py) — clasificador de intención, confirmaciones,
-  parseo de sí/no.
-- [`tools/memory.py`](tools/memory.py) — memoria vectorial (ChromaDB + `nomic-embed-text`).
-- Consumidores externos del motor: [`../backend/app/engine_bridge.py`](../backend/app/engine_bridge.py)
-  y [`../desktop/bridge.py`](../desktop/bridge.py).
+- [`tools/intent.py`](tools/intent.py) — intent classifier, confirmations,
+  yes/no parsing.
+- [`tools/memory.py`](tools/memory.py) — vector memory (ChromaDB + `nomic-embed-text`).
+- External consumers of the engine: [`../backend/app/engine_bridge.py`](../backend/app/engine_bridge.py)
+  and [`../desktop/bridge.py`](../desktop/bridge.py).
 
-Flags actuales: `ENABLE_INTENT_ROUTER = False`, `ENABLE_TOOLS = False`, `TTS_ENGINE = "kokoro"`.
-O sea que el camino caliente hoy es: wake → VAD → Whisper → RAG → qwen2.5:3b streaming → Kokoro.
+Current flags: `ENABLE_INTENT_ROUTER = False`, `ENABLE_TOOLS = False`, `TTS_ENGINE = "kokoro"`.
+So the hot path today is: wake → VAD → Whisper → RAG → qwen2.5:3b streaming → Kokoro.
 
 ---
 
-## 3. Dónde vive el idioma hoy
+## 3. Where the language lives today
 
-El idioma no está centralizado: está repartido en unos 12 puntos. Se agrupan en tres
-categorías porque el criterio de qué hacer con cada una es distinto.
+The language is not centralized: it is spread over about 12 places. They fall into three
+categories because what to do with each one differs.
 
-### 3.1 Depende del idioma del usuario (hay que traducir de verdad)
+### 3.1 Depends on the user's language (must really be translated)
 
-En [`assistant.py`](assistant.py):
+In [`assistant.py`](assistant.py):
 
-- `transcribe_audio` → `language="es"` fijo.
-- `STT_INITIAL_PROMPT` — prompt de sesgo con vocabulario de comandos en español.
-  Es crítico: sin equivalente inglés, "Kimmi" se transcribirá como "Kimmy/Jimmy/Kimi".
-- `play_tts_kokoro` → `lang="es"`, más `KOKORO_VOICE = "ef_dora"` (voz española)
-  y `KOKORO_SPEED = 1.2`.
-- `WAKE_ACK_PHRASES` y `CLOSING_ACK_PHRASES`.
-- `_CLOSING_RE` y `_CLOSING_SOFT_RE` (dos regexes grandes, ~40 alternativas en español)
-  y la tupla `starters` dentro de `is_conversation_closing`.
-- `_WAKE_PHRASE_RE` — hoy cubre `hey|ey|ok|okay|hola`; falta `hi|yo|hey there` y las
-  variantes de transcripción inglesa del nombre.
-- Mensajes hablados sueltos e inline, repartidos por `run_conversation_session`,
-  `_confirm_action`, `_run_tools_turn` y `handle_user_turn`:
+- `transcribe_audio` → fixed `language="es"`.
+- `STT_INITIAL_PROMPT` — bias prompt with Spanish command vocabulary.
+  It is critical: without an English equivalent, "Kimmi" will be transcribed as "Kimmy/Jimmy/Kimi".
+- `play_tts_kokoro` → `lang="es"`, plus `KOKORO_VOICE = "ef_dora"` (Spanish voice)
+  and `KOKORO_SPEED = 1.2`.
+- `WAKE_ACK_PHRASES` and `CLOSING_ACK_PHRASES`.
+- `_CLOSING_RE` and `_CLOSING_SOFT_RE` (two large regexes, ~40 Spanish alternatives)
+  and the `starters` tuple inside `is_conversation_closing`.
+- `_WAKE_PHRASE_RE` — today it covers `hey|ey|ok|okay|hola`; it's missing `hi|yo|hey there` and the
+  English transcription variants of the name.
+- Loose, inline spoken messages spread across `run_conversation_session`,
+  `_confirm_action`, `_run_tools_turn` and `handle_user_turn`:
   `"No te escuché bien, ¿puedes repetir?"`, `"Cancelado."`, `"No puedo usar esa herramienta."`,
   `"Listo."`, `"No estoy seguro de lo que pediste..."`, `"Esperando confirmación..."`,
   `"No te escuché. Cuando quieras, vuelve a llamarme."`.
 
-En [`tools/intent.py`](tools/intent.py):
+In [`tools/intent.py`](tools/intent.py):
 
-- `_YES_RE` / `_NO_RE`. Ojo: `_YES_RE` ya matchea `ok|okay`, pero le faltan
+- `_YES_RE` / `_NO_RE`. Note: `_YES_RE` already matches `ok|okay`, but it's missing
   `yeah|yep|sure|go ahead|do it|please do`.
-- `confirmation_prompt()` — 7 plantillas de frase.
-- `_MEMORY_OFFER_RE` — detecta que el asistente ofreció recordar algo.
+- `confirmation_prompt()` — 7 sentence templates.
+- `_MEMORY_OFFER_RE` — detects that the assistant offered to remember something.
 
-### 3.2 Mejor dejarlo en inglés siempre (no traducir)
+### 3.2 Better to always keep in English (don't translate)
 
-- Las **descripciones de tools** en [`tools/registry.py`](tools/registry.py), que hoy están
-  en español. Qwen2.5 hace function calling notablemente más fiable con schemas en inglés,
-  y son menos tokens en el prefijo de cada turno.
-- `_CLASSIFY_SYSTEM` en [`tools/intent.py`](tools/intent.py) (mismo argumento).
-- **El system prompt completo**: escribirlo en inglés y dejar una sola línea variable,
-  `"Always reply in {language_name}."`. Así se mantiene **un** prompt en vez de dos y se
-  evita que las reglas de cierre y de disciplina de tools se desincronicen entre idiomas.
-- Los strings de error internos que llegan al LLM como `role: "tool"`
+- The **tool descriptions** in [`tools/registry.py`](tools/registry.py), which today are
+  in Spanish. Qwen2.5 does function calling noticeably more reliably with English schemas,
+  and they are fewer tokens in every turn's prefix.
+- `_CLASSIFY_SYSTEM` in [`tools/intent.py`](tools/intent.py) (same argument).
+- **The whole system prompt**: write it in English and leave a single variable line,
+  `"Always reply in {language_name}."`. That keeps **one** prompt instead of two and
+  prevents the closing and tool-discipline rules from drifting apart between languages.
+- The internal error strings that reach the LLM as `role: "tool"`
   ([`tools/cursor_agent.py`](tools/cursor_agent.py), [`tools/memory.py`](tools/memory.py),
-  [`tools/fetch_web_docs.py`](tools/fetch_web_docs.py)): el modelo los reformula antes de
-  hablar, así que traducirlos no aporta nada.
+  [`tools/fetch_web_docs.py`](tools/fetch_web_docs.py)): the model rephrases them before
+  speaking, so translating them adds nothing.
 
-### 3.3 Rompe cosas si se localiza
+### 3.3 Breaks things if localized
 
-Los markers de stdout. Ver la sección 7 (contrato con los frontends).
+The stdout markers. See section 7 (contract with the frontends).
 
-### 3.4 Nota sobre la memoria vectorial
+### 3.4 Note on the vector memory
 
-`nomic-embed-text` es un modelo de embeddings anglocéntrico. Los hechos ya guardados en
-`memory/` están en español; si se pregunta en inglés, la recuperación cross-lingual se
-degrada bastante. Si queremos bilingüismo real en el RAG hay que cambiar a un embedder
-multilingüe (`bge-m3` está disponible en Ollama), lo que implica **reindexar** `memory/`.
-Decisión pendiente, ver sección 9.
+`nomic-embed-text` is an English-centric embeddings model. The facts already saved in
+`memory/` are in Spanish; if asked in English, cross-lingual retrieval degrades
+considerably. If we want real bilingualism in the RAG we have to move to a multilingual
+embedder (`bge-m3` is available in Ollama), which means **reindexing** `memory/`.
+Pending decision, see section 9.
 
 ---
 
-## 4. Hallazgos de latencia
+## 4. Latency findings
 
-Ordenados por impacto estimado. Todos verificados leyendo el código o las librerías instaladas.
+Sorted by estimated impact. All verified by reading the code or the installed libraries.
 
-### 4.1 Kokoro corre en CPU
+### 4.1 Kokoro runs on the CPU
 
-[`requirements.txt`](requirements.txt) lista `onnxruntime==1.28.0` (build CPU), confirmado en
+[`requirements.txt`](requirements.txt) lists `onnxruntime==1.28.0` (CPU build), confirmed in
 `proj-env/Lib/site-packages/onnxruntime/capi/build_and_package_info.py`
 (`package_name = 'onnxruntime'`).
 
-Además, `kokoro_onnx.Kokoro.__init__` fija el provider a CPU y su rama de GPU está muerta:
+Also, `kokoro_onnx.Kokoro.__init__` pins the provider to CPU and its GPU branch is dead:
 
 ```python
 providers = ["CPUExecutionProvider"]
-gpu_enabled = importlib.util.find_spec("onnxruntime-gpu")  # nunca da positivo
+gpu_enabled = importlib.util.find_spec("onnxruntime-gpu")  # never positive
 if gpu_enabled:
     providers = rt.get_available_providers()
-env_provider = os.getenv("ONNX_PROVIDER")  # unica via real
+env_provider = os.getenv("ONNX_PROVIDER")  # the only real way
 if env_provider:
     providers = [env_provider]
 ```
 
-`find_spec("onnxruntime-gpu")` no puede dar positivo porque el módulo se llama `onnxruntime`.
-Las dos vías reales son la variable `ONNX_PROVIDER` o construir la sesión a mano y pasarla
-por `Kokoro.from_session(session, voices_path)`, que sí existe en la librería.
+`find_spec("onnxruntime-gpu")` can't be positive because the module is called `onnxruntime`.
+The two real ways are the `ONNX_PROVIDER` variable or building the session by hand and passing it
+through `Kokoro.from_session(session, voices_path)`, which does exist in the library.
 
-Detalle favorable: [`assistant.py`](assistant.py) importa `torch` (línea 16) mucho antes de
-cargar Kokoro (línea ~212), así que las DLLs de CUDA/cuDNN de PyTorch cu121 ya están en el
-proceso y `onnxruntime-gpu` puede resolverlas sin instalar el CUDA Toolkit.
+Favorable detail: [`assistant.py`](assistant.py) imports `torch` (line 16) long before
+loading Kokoro (line ~212), so PyTorch cu121's CUDA/cuDNN DLLs are already in the
+process and `onnxruntime-gpu` can resolve them without installing the CUDA Toolkit.
 
-### 4.2 La síntesis bloquea la reproducción
+### 4.2 Synthesis blocks playback
 
-`tts_worker` es una cola de **una sola etapa**: saca una frase, la sintetiza, la reproduce, y
-solo entonces saca la siguiente. La síntesis de la frase N+1 nunca solapa con el audio de la
-frase N. Necesita dos etapas: `text_q → hilo de síntesis → audio_q → reproducción`.
+`tts_worker` is a **single-stage** queue: it takes a sentence, synthesizes it, plays it, and
+only then takes the next one. Synthesis of sentence N+1 never overlaps with the audio of
+sentence N. It needs two stages: `text_q → synthesis thread → audio_q → playback`.
 
-### 4.3 Se abre un stream de audio nuevo por cada frase
+### 4.3 A new audio stream is opened for every sentence
 
-`_play_waveform_kokoro` hace `with sd.OutputStream(...)` **y** abre un monitor de micro con
-`audio.open(...)` de PyAudio, por frase. En Windows abrir un stream de entrada cuesta del orden
-de 50–200 ms. Encima:
+`_play_waveform_kokoro` does `with sd.OutputStream(...)` **and** opens a mic monitor with
+PyAudio's `audio.open(...)`, per sentence. On Windows, opening an input stream costs on the order
+of 50–200 ms. On top of that:
 
-- `TTS_DEVICE_WARMUP_MS = 80` de silencio de calentamiento, por frase.
-- `KOKORO_LEAD_IN_MS = 280` de silencio inicial, por frase (en `_prepare_kokoro_waveform`).
+- `TTS_DEVICE_WARMUP_MS = 80` of warm-up silence, per sentence.
+- `KOKORO_LEAD_IN_MS = 280` of leading silence, per sentence (in `_prepare_kokoro_waveform`).
 
-Son unos 400–600 ms de overhead multiplicados por el número de frases. El lead-in y el warmup
-solo tienen sentido en el primer chunk del turno, y desaparecen del todo si el stream de salida
-nunca se cierra.
+That's about 400–600 ms of overhead multiplied by the number of sentences. The lead-in and the warmup
+only make sense on the turn's first chunk, and they disappear entirely if the output stream
+is never closed.
 
-Dato que lo hace fácil: `kokoro_onnx.config.SAMPLE_RATE = 24000` es **constante**, así que un
-único stream de salida a 24 kHz sirve para todo el proceso.
+A fact that makes it easy: `kokoro_onnx.config.SAMPLE_RATE = 24000` is **constant**, so a
+single 24 kHz output stream serves the whole process.
 
-### 4.4 Barge-in en lockstep con la salida
+### 4.4 Barge-in in lockstep with the output
 
-El bucle de `_play_waveform_kokoro` alterna `stream.write(chunk)` (bloqueante) con
-`monitor.read(VAD_CHUNK)` (bloqueante). Mientras se escribe la salida no se drena el micro, así
-que el buffer de entrada se acumula y la detección analiza audio viejo. Además `speech_run_ms` y
-`BARGE_IN_GRACE_MS` se reinician en cada frase, así que una interrupción que cae justo en el
-límite entre dos frases pierde lo acumulado.
+The `_play_waveform_kokoro` loop alternates `stream.write(chunk)` (blocking) with
+`monitor.read(VAD_CHUNK)` (blocking). While the output is being written the mic isn't drained, so
+the input buffer piles up and detection analyzes old audio. Also `speech_run_ms` and
+`BARGE_IN_GRACE_MS` reset on every sentence, so an interruption that lands right on the
+boundary between two sentences loses what had accumulated.
 
-### 4.5 El system prompt cambia cada turno y mata el cache de KV
+### 4.5 The system prompt changes every turn and kills the KV cache
 
-En `handle_user_turn`:
+In `handle_user_turn`:
 
 ```python
 system_prompt = build_system_prompt(ALLOWED_DATA_ROOT, memory_context=retrieved_context)
 ```
 
-Los recuerdos del RAG se inyectan **dentro del mensaje de sistema**. Ollama/llama.cpp solo
-reutiliza el prefijo cacheado si es byte-idéntico, así que cada turno fuerza un re-prefill
-completo del prompt. Solución: system estático, y el bloque de memoria pegado al **final del
-mensaje del usuario** (así todo el prefijo `[system] + history` queda idéntico turno a turno).
+The RAG memories are injected **inside the system message**. Ollama/llama.cpp only
+reuses the cached prefix if it is byte-identical, so every turn forces a full re-prefill
+of the prompt. Solution: a static system prompt, and the memory block appended to the **end of the
+user message** (so the whole `[system] + history` prefix stays identical turn after turn).
 
-### 4.6 El RAG corre síncrono en todos los turnos
+### 4.6 The RAG runs synchronously on every turn
 
-`memory_db.search_memory(user_text)` hace una llamada de embeddings a Ollama más una query a
-Chroma antes de tocar el LLM, incluso para "hola qué tal". No se puede paralelizar con el LLM
-(el LLM necesita el resultado), así que la vía es abaratarlo:
+`memory_db.search_memory(user_text)` makes an embeddings call to Ollama plus a Chroma query
+before touching the LLM, even for "hi, how are you". It can't be parallelized with the LLM
+(the LLM needs the result), so the way forward is to make it cheaper:
 
-- `_get_embedding` llama a `ollama.embeddings(...)` **sin `keep_alive`**, así que
-  `nomic-embed-text` usa el default de 5 minutos y se descarga/recarga compitiendo con qwen.
-- Gatear el RAG (saltarlo en saludos y utterances muy cortos), cachear `collection.count()`
-  y memoizar los últimos pares `query → context`.
+- `_get_embedding` calls `ollama.embeddings(...)` **without `keep_alive`**, so
+  `nomic-embed-text` uses the 5-minute default and is unloaded/reloaded, competing with qwen.
+- Gate the RAG (skip it on greetings and very short utterances), cache `collection.count()`
+  and memoize the last `query → context` pairs.
 
-Colateral: [`tools/memory.py`](tools/memory.py) instancia `KimmiMemory()` a nivel de módulo y
-[`assistant.py`](assistant.py) crea **otra** instancia, o sea dos clientes Chroma sobre el mismo path.
+Side note: [`tools/memory.py`](tools/memory.py) instantiates `KimmiMemory()` at module level and
+[`assistant.py`](assistant.py) creates **another** instance, i.e. two Chroma clients on the same path.
 
-### 4.7 Whisper con beam 5 y VAD duplicado
+### 4.7 Whisper with beam 5 and duplicated VAD
 
-`WHISPER_MODEL_SIZE = "medium"` con `beam_size=5` y `best_of=5`. Además `transcribe()` recibe
-`vad_filter=True`, pero `record_user_audio_vad` **ya** recortó el audio con Silero VAD: es VAD
-duplicado sobre el mismo audio.
+`WHISPER_MODEL_SIZE = "medium"` with `beam_size=5` and `best_of=5`. Also `transcribe()` receives
+`vad_filter=True`, but `record_user_audio_vad` **already** trimmed the audio with Silero VAD: it's
+duplicated VAD on the same audio.
 
-Opción futura (no en la tanda 1, requiere descarga): `large-v3-turbo` está disponible en
+Future option (not in batch 1, requires a download): `large-v3-turbo` is available in
 faster-whisper 1.2.1 (`_MODELS["large-v3-turbo"] = "mobiuslabsgmbh/faster-whisper-large-v3-turbo"`,
-~1.6 GB). Con `beam_size=1` suele ser más rápido que `medium` con beam 5 y a la vez más preciso,
-gracias a su decoder de 4 capas.
+~1.6 GB). With `beam_size=1` it is usually faster than `medium` with beam 5 and more accurate
+at the same time, thanks to its 4-layer decoder.
 
-### 4.8 No hay prewarm
+### 4.8 There is no prewarm
 
-El primer turno paga la carga en VRAM del modelo de Ollama, la primera inferencia ORT de Kokoro
-(la más lenta) y la inicialización de espeak-ng.
+The first turn pays for loading the Ollama model into VRAM, Kokoro's first ORT inference
+(the slowest) and espeak-ng's initialization.
 
-### 4.9 Tiempo muerto de 1.25 s tras hablar
+### 4.9 1.25 s of dead time after speaking
 
-`play_tts_sentence` llama a `suppress_wake_word(WAKE_COOLDOWN_SEC)` = 1.25 s **después de cada
-frase**, y `_prepare_listen` hace un busy-wait `while wake_word_suppressed()` antes de grabar.
-En una sesión conversacional el wake word no se usa para nada, así que son ~1.25 s de silencio
-obligatorio entre que Kimmi termina de hablar y puede volver a oírte. Hay que separar el
-"cooldown del detector de wake word" del "micro listo para grabar".
+`play_tts_sentence` calls `suppress_wake_word(WAKE_COOLDOWN_SEC)` = 1.25 s **after every
+sentence**, and `_prepare_listen` busy-waits `while wake_word_suppressed()` before recording.
+In a conversational session the wake word isn't used at all, so that's ~1.25 s of
+mandatory silence between Kimmi finishing speaking and being able to hear you again. The
+"wake word detector cooldown" has to be separated from "mic ready to record".
 
-### 4.10 El primer chunk de TTS espera a un punto final
+### 4.10 The first TTS chunk waits for a full stop
 
-El regex de troceo es `([^.!?\n]+[.!?\n]+)`, o sea que espera puntuación terminal. Si el modelo
-escribe una primera oración de 25 palabras, no suena nada hasta que la cierra. Solo para el
-**primer** chunk conviene cortar también en coma / punto y coma / dos puntos. Ojo con los
-decimales (`3.5`, `192.168.1.50`), que el regex actual parte en dos.
+The chunking regex is `([^.!?\n]+[.!?\n]+)`, i.e. it waits for terminal punctuation. If the model
+writes a 25-word first sentence, nothing plays until it closes it. For the
+**first** chunk only, it's worth cutting on comma / semicolon / colon as well. Watch out for
+decimals (`3.5`, `192.168.1.50`), which the current regex splits in two.
 
 ---
 
-## 5. Datos verificados de las librerías
+## 5. Verified library facts
 
-Referencia rápida para no volver a comprobarlo:
+Quick reference so we don't have to check again:
 
-- **kokoro-onnx 0.5.0**: `SAMPLE_RATE = 24000` constante. `create(text, voice, speed, lang, ...)`
-  fonemiza, trocea internamente en batches de hasta `MAX_PHONEME_LENGTH = 510` fonemas
-  (cortando por puntuación) y concatena. Existe `create_stream()` (async generator que emite
-  por batch de fonemas) y `Kokoro.from_session(session, voices_path)`.
-- **Voces Kokoro v1.0** en `voices-v1_0.bin`, sin descargar nada: español `ef_dora` (F),
-  `em_alex` / `em_santa` (M). Inglés US: `af_heart` (default y la de mejor calidad),
-  `af_bella`, `af_nicole`, `af_sarah`, `am_michael`, `am_puck`. Inglés UK: `bf_emma`, `bm_george`.
-- **Códigos de idioma Kokoro**: `en-us`, `en-gb`, `es`, `fr-fr`, `it`, `pt-br`, `hi`, `ja`, `cmn`.
-  Nota: el inglés usa un pipeline con diccionario + fallback a espeak, mientras que el español va
-  por espeak-ng directo. Son rutas de código distintas; hay que probar el inglés, no darlo por bueno.
-- **faster-whisper 1.2.1**: expone `model.detect_language(audio=..., language_detection_segments=N)`,
-  que corre solo el encoder + un token de decoder (del orden de 10–50 ms en GPU). Modelos
-  disponibles por nombre, entre otros: `medium`, `large-v3`, `large-v3-turbo` / `turbo`,
+- **kokoro-onnx 0.5.0**: `SAMPLE_RATE = 24000` constant. `create(text, voice, speed, lang, ...)`
+  phonemizes, chunks internally into batches of up to `MAX_PHONEME_LENGTH = 510` phonemes
+  (cutting at punctuation) and concatenates. There is `create_stream()` (an async generator that emits
+  per phoneme batch) and `Kokoro.from_session(session, voices_path)`.
+- **Kokoro v1.0 voices** in `voices-v1_0.bin`, no download needed: Spanish `ef_dora` (F),
+  `em_alex` / `em_santa` (M). US English: `af_heart` (default and the best quality),
+  `af_bella`, `af_nicole`, `af_sarah`, `am_michael`, `am_puck`. UK English: `bf_emma`, `bm_george`.
+- **Kokoro language codes**: `en-us`, `en-gb`, `es`, `fr-fr`, `it`, `pt-br`, `hi`, `ja`, `cmn`.
+  Note: English uses a dictionary pipeline + espeak fallback, while Spanish goes
+  straight through espeak-ng. They are different code paths; English must be tested, not assumed to work.
+- **faster-whisper 1.2.1**: exposes `model.detect_language(audio=..., language_detection_segments=N)`,
+  which runs only the encoder + one decoder token (on the order of 10–50 ms on GPU). Models
+  available by name, among others: `medium`, `large-v3`, `large-v3-turbo` / `turbo`,
   `distil-small.en`, `distil-medium.en`.
-- **onnxruntime instalado**: build CPU 1.28.0.
-- **openWakeWord 0.6.0**: los modelos `hey_kee_me` / `kee_me` son de fonética inglesa, así que
-  **funcionan igual en ambos idiomas**. No hay que reentrenar nada para el inglés.
+- **Installed onnxruntime**: CPU build 1.28.0.
+- **openWakeWord 0.6.0**: the `hey_kee_me` / `kee_me` models use English phonetics, so
+  they **work the same in both languages**. Nothing needs retraining for English.
 
 ---
 
-## 6. Decisiones tomadas
+## 6. Decisions made
 
-- **Inglés por defecto**, español disponible. Variable de entorno `KIMMI_LANG`, default `en`.
-- **Un objeto `Locale`** centraliza todo lo dependiente del idioma. Regla dura:
-  `assistant.py` no debe volver a tener un literal hablado; todo lo que se sintetiza sale del locale.
-- **Prompts y schemas de tools en inglés siempre**, con una única línea que fija el idioma de
-  respuesta. Un prompt, no dos.
-- **Cambio de idioma en sesión**: comando explícito (tanda 4) + autodetección conservadora
-  (tanda 5: Whisper `tiny` + histéresis). Sin `language=None` en el STT del camino feliz.
-- **Kokoro a CUDA ya** (`onnxruntime-gpu` + `Kokoro.from_session` con fallback a CPU), en la tanda 1.
-- **Whisper: primero solo `beam_size=1`** y quitar el VAD duplicado, sin descargas.
-  `large-v3-turbo` queda como opción medida para más adelante.
-- **Latencia primero, i18n después.** Los arreglos de latencia son independientes del idioma y se
-  pueden validar hoy en español.
+- **English by default**, Spanish available. Environment variable `KIMMI_LANG`, default `en`.
+- **A `Locale` object** centralizes everything language-dependent. Hard rule:
+  `assistant.py` must never again hold a spoken literal; everything synthesized comes from the locale.
+- **Prompts and tool schemas always in English**, with a single line that sets the reply
+  language. One prompt, not two.
+- **Language switch within a session**: explicit command (batch 4) + conservative autodetection
+  (batch 5: Whisper `tiny` + hysteresis). No `language=None` in the happy-path STT.
+- **Kokoro on CUDA now** (`onnxruntime-gpu` + `Kokoro.from_session` with CPU fallback), in batch 1.
+- **Whisper: first just `beam_size=1`** and drop the duplicated VAD, no downloads.
+  `large-v3-turbo` stays as a measured option for later.
+- **Latency first, i18n after.** The latency fixes are independent of the language and can
+  be validated today in Spanish.
 
 ---
 
-## 7. Contrato con los frontends (no romper)
+## 7. Contract with the frontends (don't break)
 
-[`../backend/app/engine_bridge.py`](../backend/app/engine_bridge.py) y
-[`../desktop/bridge.py`](../desktop/bridge.py) clasifican el estado del pipeline haciendo **match
-de texto** sobre el stdout del motor. Restricciones:
+[`../backend/app/engine_bridge.py`](../backend/app/engine_bridge.py) and
+[`../desktop/bridge.py`](../desktop/bridge.py) classify the pipeline state by **text
+matching** on the engine's stdout. Constraints:
 
-- Literales que se parsean **hoy** (tanda 3, neutros): `KIMMI READY`, `KIMMI IDLE`,
+- Literals parsed **today** (batch 3, neutral): `KIMMI READY`, `KIMMI IDLE`,
   `[Wake Detected`, `[VAD]:`, `[You]:`, `[Intent]:`, `[LLM]:`, `[Tools]:`, `[Closing]:`,
   `[Session]:`, `[Memory]:`, `[RAG]:`, `[Kimmi]:`, `[Confirm]:`,
   `Listening (active session)`, `Using barge-in audio`, `[Running]:`.
-- `desktop/bridge.py` define `_SPEECH_MARKERS = ("[Kimmi]:", "[Confirm]:")` y va ingiriendo
-  **carácter a carácter** todo lo que se imprime después del marker para animar la onda. Por eso
-  `stream_ollama_to_tts` debe seguir imprimiendo los deltas de tokens de forma incremental con
-  `flush=True`, aunque cambie por dentro.
-- Las líneas de métricas usan prefijo `[perf]`, que no matchea ningún marker de ninguno de
-  los dos bridges: son inertes.
+- `desktop/bridge.py` defines `_SPEECH_MARKERS = ("[Kimmi]:", "[Confirm]:")` and ingests
+  **character by character** everything printed after the marker to animate the wave. That's why
+  `stream_ollama_to_tts` must keep printing token deltas incrementally with
+  `flush=True`, even if its internals change.
+- Metric lines use the `[perf]` prefix, which matches no marker of either
+  bridge: they are inert.
 
 ---
 
-## 8. Plan por tandas
+## 8. Plan by batches
 
-### Tanda 1 — Latencia del pipeline de voz (implementada)
+### Batch 1 — Voice pipeline latency (implemented)
 
-> **Estado: hecha.** Las secciones 2 a 6 de este documento describen el pipeline **anterior**
-> a esta tanda y se conservan porque explican el *porqué* de cada cambio. El pipeline vigente
-> es el de `engine/audio_out.py` + `engine/perf.py`. Resultados y hallazgos al final de esta
-> sección.
+> **Status: done.** Sections 2 to 6 of this document describe the pipeline **before**
+> this batch and are kept because they explain the *why* of each change. The current pipeline
+> is that of `engine/audio_out.py` + `engine/perf.py`. Results and findings at the end of this
+> section.
 
-Objetivo medible: **TTFA** (time-to-first-audio), desde que el VAD corta la frase del usuario
-hasta la primera muestra audible. Estimado antes en 2–3 s para un turno de chat simple; objetivo
-por debajo de 900 ms.
+Measurable goal: **TTFA** (time-to-first-audio), from when the VAD cuts the user's sentence
+until the first audible sample. Estimated before at 2–3 s for a simple chat turn; goal
+under 900 ms.
 
-Alcance (detalle completo en el plan de Cursor `kimmi_latencia_tanda_1`):
+Scope (full detail in the Cursor plan `kimmi_latencia_tanda_1`):
 
-1. **Instrumentación** — nuevo `engine/perf.py`, una línea `[perf]` por turno con
-   `stt / rag / llm_ttft / synth1 / ttfa / total`. Medir la línea base antes de tocar nada.
-2. **Kokoro en GPU** — `onnxruntime-gpu==1.28.0` + `rt.InferenceSession(providers=[CUDA, CPU])`
-   pasada por `Kokoro.from_session`, con fallback a CPU y log del provider efectivo.
-3. **Capa de audio nueva** (`engine/audio_out.py`) — un único `sd.OutputStream` con callback a
-   24 kHz abierto una vez; `SpeechPipeline` de dos etapas; `BargeInMonitor` en su propio hilo;
-   `split_for_tts` con corte agresivo solo en el primer chunk. Elimina `KOKORO_LEAD_IN_MS` y
+1. **Instrumentation** — new `engine/perf.py`, one `[perf]` line per turn with
+   `stt / rag / llm_ttft / synth1 / ttfa / total`. Measure the baseline before touching anything.
+2. **Kokoro on GPU** — `onnxruntime-gpu==1.28.0` + `rt.InferenceSession(providers=[CUDA, CPU])`
+   passed through `Kokoro.from_session`, with CPU fallback and a log of the effective provider.
+3. **New audio layer** (`engine/audio_out.py`) — a single callback `sd.OutputStream` at
+   24 kHz opened once; two-stage `SpeechPipeline`; `BargeInMonitor` on its own thread;
+   `split_for_tts` with aggressive cutting on the first chunk only. Removes `KOKORO_LEAD_IN_MS` and
    `TTS_DEVICE_WARMUP_MS`.
-4. **System prompt estático** + memoria al final del mensaje del usuario; `keep_alive` en el
-   embedding; gateo y cacheo del RAG; instancia única de `KimmiMemory`.
-5. **Prewarm** de Ollama, embeddings, Kokoro y Whisper; `options` explícitas (`num_ctx`, `num_predict`).
-6. **STT**: `beam_size=1`, `best_of=1`, fuera el `vad_filter` duplicado.
-7. **Separar** el cooldown de wake word del `MIC_SETTLE_SEC` de `_prepare_listen`.
+4. **Static system prompt** + memory at the end of the user message; `keep_alive` on the
+   embedding; RAG gating and caching; a single `KimmiMemory` instance.
+5. **Prewarm** of Ollama, embeddings, Kokoro and Whisper; explicit `options` (`num_ctx`, `num_predict`).
+6. **STT**: `beam_size=1`, `best_of=1`, drop the duplicated `vad_filter`.
+7. **Separate** the wake word cooldown from `_prepare_listen`'s `MIC_SETTLE_SEC`.
 
-#### Resultados medidos
+#### Measured results
 
-Tres turnos reales de chat contra `qwen2.5:3b`, sin micrófono (texto inyectado), midiendo desde
-el inicio del turno hasta la primera muestra audible:
+Three real chat turns against `qwen2.5:3b`, without a microphone (injected text), measuring from
+the start of the turn to the first audible sample:
 
-| Turno | `llm_ttft` | `synth1` | **`ttfa`** | audio hablado |
+| Turn | `llm_ttft` | `synth1` | **`ttfa`** | audio spoken |
 | --- | --- | --- | --- | --- |
 | "Hola Kimmi, qué tal estás?" | 297 ms | 219 ms | **593 ms** | 1.0 s |
 | "Cuánto es diecisiete por veintitrés?" | 186 ms | 202 ms | **468 ms** | 1.4 s |
 | "Explícame qué es una GPU" | 202 ms | 343 ms | **750 ms** | 9.3 s |
 
-En el turno largo se hablaron 9.3 s de audio en 9.31 s de reloj: la síntesis nunca se quedó
-atrás y no hubo huecos entre chunks, que era el objetivo del pipeline de dos etapas.
+In the long turn, 9.3 s of audio were spoken in 9.31 s of wall clock: synthesis never fell
+behind and there were no gaps between chunks, which was the goal of the two-stage pipeline.
 
-Coste que se eliminó, medido en esta máquina, **por frase** en el camino anterior:
-abrir `sd.OutputStream` 63 ms + abrir el mic de barge-in 15 ms + `TTS_DEVICE_WARMUP_MS` 80 ms +
-`KOKORO_LEAD_IN_MS` 280 ms = **438 ms fijos**, más la síntesis en CPU.
+Cost removed, measured on this machine, **per sentence** on the previous path:
+opening `sd.OutputStream` 63 ms + opening the barge-in mic 15 ms + `TTS_DEVICE_WARMUP_MS` 80 ms +
+`KOKORO_LEAD_IN_MS` 280 ms = **438 ms fixed**, plus CPU synthesis.
 
-Kokoro, misma frase, misma máquina (RTX 3060 Ti):
+Kokoro, same sentence, same machine (RTX 3060 Ti):
 
-| | chunk corto | chunk largo |
+| | short chunk | long chunk |
 | --- | --- | --- |
 | CPU | 516 ms (RTF 0.31) | 906 ms (RTF 0.29) |
 | CUDA | 110 ms (RTF 0.067) | 203 ms (RTF 0.064) |
 
-#### Hallazgos que cambian decisiones futuras
+#### Findings that change future decisions
 
-- **`onnxruntime-gpu` se queda en 1.22.0, no 1.28.0.** El wheel 1.28 está compilado contra
-  **CUDA 13.0** y falla con `CUDA failure 801` en el driver 560.94 (que soporta hasta CUDA 12.6),
-  cayendo silenciosamente a CPU. El 1.22.0 apunta a CUDA 12.2 y funciona. No subir la versión sin
-  comprobar `onnxruntime.capi.build_and_package_info.cuda_version` contra el driver instalado.
-- **El riesgo de `beam_size=1` con `MIN_AVG_LOGPROB` queda descartado.** Medido sobre 5 frases:
-  el `avg_logprob` se mueve entre -0.05 y -0.44, muy lejos del umbral de -1.0. No hace falta
-  aflojarlo a -1.2.
-- **Pero beam 1 solo ahorra ~40 ms** (390 → 360 ms sobre `medium`) y en 2 de 5 frases degradó
-  nombres propios, incluida la propia wake word. Si aparecen fallos de `strip_wake_phrase`,
-  volver a beam 5 cuesta poco. El STT ya no es el cuello de botella.
-- **El RAG hoy es gratis** (`rag=0 ms`) porque la base de recuerdos está vacía y el `count()`
-  cacheado corta antes de pagar el embedding. Habrá que volver a medirlo con memoria poblada.
+- **`onnxruntime-gpu` stays at 1.22.0, not 1.28.0.** The 1.28 wheel is built against
+  **CUDA 13.0** and fails with `CUDA failure 801` on driver 560.94 (which supports up to CUDA 12.6),
+  silently falling back to CPU. 1.22.0 targets CUDA 12.2 and works. Don't bump the version without
+  checking `onnxruntime.capi.build_and_package_info.cuda_version` against the installed driver.
+- **The risk of `beam_size=1` with `MIN_AVG_LOGPROB` is ruled out.** Measured over 5 sentences:
+  `avg_logprob` moves between -0.05 and -0.44, far from the -1.0 threshold. No need to
+  loosen it to -1.2.
+- **But beam 1 only saves ~40 ms** (390 → 360 ms on `medium`) and in 2 of 5 sentences it degraded
+  proper names, including the wake word itself. If `strip_wake_phrase` failures show up,
+  going back to beam 5 is cheap. STT is no longer the bottleneck.
+- **The RAG is free today** (`rag=0 ms`) because the memory database is empty and the cached
+  `count()` cuts before paying for the embedding. It must be measured again with a populated memory.
 
-### Tanda 2 — Respuesta inmediata (implementada)
+### Batch 2 — Immediate response (implemented)
 
-> **Estado: hecha.** El texto que sigue es el diseño original; las decisiones que cambiaron al
-> medir, y los resultados, están al final de la sección.
+> **Status: done.** The text below is the original design; the decisions that changed when
+> measuring, and the results, are at the end of the section.
 
-Un filler incondicional **empeora** los turnos rápidos, porque mete habla delante de una respuesta
-que ya estaba lista. El diseño es en tres capas, cada una activándose solo si la anterior no llegó
-a tiempo:
+An unconditional filler **worsens** fast turns, because it puts speech ahead of a reply
+that was already ready. The design has three layers, each activating only if the previous one didn't
+arrive in time:
 
-- **Capa 0 — earcon (~0 ms, sin idioma).** Un tono corto y suave en cuanto el VAD corta la frase
-  del usuario. Array de numpy pregenerado, no pasa por TTS, no tiene idioma ni coste.
-- **Capa 1 — filler pregrabado y condicional (~150 ms).** Se lanza el stream del LLM en un hilo y
-  se arma un timer de ~350–450 ms. Si el primer token llega antes, no pasa nada; si no, se
-  reproduce un filler desde caché ("Mm-hm.", "One sec.", "Let me check."). Clave: estos clips se
-  sintetizan **una vez** al arrancar o se cachean en `.kimmi_cache/tts/`. Sintetizarlos en caliente
-  costaría más que la latencia que intentan tapar.
-- **Capa 2 — streaming**, que ya existe, más el troceo agresivo del primer chunk de la tanda 1.
+- **Layer 0 — earcon (~0 ms, language-free).** A short, soft tone as soon as the VAD cuts the
+  user's sentence. A pregenerated numpy array, it doesn't go through TTS, has no language and no cost.
+- **Layer 1 — prerecorded, conditional filler (~150 ms).** The LLM stream is started on a thread and
+  a ~350–450 ms timer is armed. If the first token arrives earlier, nothing happens; otherwise a
+  filler is played from the cache ("Mm-hm.", "One sec.", "Let me check."). Key: these clips are
+  synthesized **once** at startup or cached in `.kimmi_cache/tts/`. Synthesizing them on the fly
+  would cost more than the latency they try to cover.
+- **Layer 2 — streaming**, which already exists, plus batch 1's aggressive first-chunk cutting.
 
-El mismo caché de audio resuelve otra cosa: `WAKE_ACK_PHRASES` y `CLOSING_ACK_PHRASES` son
-conjuntos **fijos y cerrados**, y hoy `speak_wake_ack()` llama a Kokoro en vivo para decir
-"Sí, Fede?". Pregenerando las ~7 frases de cada set por locale (unos 30 clips en total), el acuse
-del wake word pasa a ser instantáneo. Las plantillas de `confirmation_prompt` con argumentos
-variables no se pueden cachear enteras, pero sí su prefijo fijo.
+The same audio cache solves something else: `WAKE_ACK_PHRASES` and `CLOSING_ACK_PHRASES` are
+**fixed, closed** sets, and today `speak_wake_ack()` calls Kokoro live to say
+"Sí, Fede?". Pregenerating the ~7 phrases of each set per locale (about 30 clips in total), the wake word
+ack becomes instant. The `confirmation_prompt` templates with variable arguments
+can't be cached whole, but their fixed prefix can.
 
-Caso especial: `_run_tools_turn` llama al modelo pesado **sin stream** (`ollama.chat` bloqueante)
-y solo habla al terminar. Es el peor caso de latencia con diferencia, y ahí el filler debe ser
-explícito ("Checking that now.") y dispararse sin esperar el timer, porque ya sabemos que va a tardar.
+Special case: `_run_tools_turn` calls the heavy model **without streaming** (blocking `ollama.chat`)
+and only speaks at the end. It is by far the worst latency case, and there the filler must be
+explicit ("Checking that now.") and fire without waiting for the timer, because we already know it will take a while.
 
-Depende de: la infraestructura de audio de la tanda 1 (el `AudioSink` es quien reproduce los clips).
+Depends on: batch 1's audio infrastructure (the `AudioSink` is what plays the clips).
 
-#### Lo que cambió al implementarla
+#### What changed when implementing it
 
-- **El umbral del filler pasó de 350–450 ms tras el LLM a 1200 ms desde el corte del VAD.** Las
-  medidas de la tanda 1 invalidaron la propuesta original: el primer token llega en 186–297 ms,
-  así que ese timer no se dispararía nunca. Contando desde el inicio del turno, y con los 830–1100 ms
-  de punta a punta actuales, el relleno solo aparece cuando algo va lento de verdad.
-- **El earcon quedó implementado pero apagado** (`EARCON_ENABLED = False`).
-- **Los prefijos de `confirmation_prompt` no se cachean.** Partirlos en prefijo fijo más sufijo en
-  vivo mete una costura de prosodia a cambio de casi nada, y hoy `ENABLE_TOOLS = False`.
-- **El filler no imprime nada.** `desktop/bridge.py` ingiere stdout crudo tras `[Kimmi]:` y corta en
-  el primer `\n`; `stream_ollama_to_tts` deja esa línea abierta antes del primer token, así que
-  cualquier print desde el hilo del timer congelaría la onda del HUD el resto de la respuesta.
-  El relleno se registra solo en la línea `[perf]`, que sale al cerrar el turno.
-- **`AudioSink.enqueue` acepta `notify=False`.** Earcon y filler no deben contar como `ttfa`: esa
-  métrica tiene que seguir midiendo la primera muestra de la respuesta real y ser comparable con
-  la tanda 1.
+- **The filler threshold went from 350–450 ms after the LLM to 1200 ms from the VAD cut.** Batch 1's
+  measurements invalidated the original proposal: the first token arrives in 186–297 ms,
+  so that timer would never fire. Counting from the start of the turn, and with the current
+  830–1100 ms end to end, the filler only appears when something is really slow.
+- **The earcon was implemented but left off** (`EARCON_ENABLED = False`).
+- **`confirmation_prompt` prefixes are not cached.** Splitting them into a fixed prefix plus a live
+  suffix introduces a prosody seam in exchange for almost nothing, and today `ENABLE_TOOLS = False`.
+- **The filler prints nothing.** `desktop/bridge.py` ingests raw stdout after `[Kimmi]:` and cuts at
+  the first `\n`; `stream_ollama_to_tts` leaves that line open before the first token, so
+  any print from the timer thread would freeze the HUD wave for the rest of the reply.
+  The filler is recorded only in the `[perf]` line, which comes out when the turn closes.
+- **`AudioSink.enqueue` accepts `notify=False`.** Earcon and filler must not count as `ttfa`: that
+  metric must keep measuring the first sample of the real reply and stay comparable with
+  batch 1.
 
-#### Resultados medidos
+#### Measured results
 
-Acuse del wake word ("Sí, Fede?"), mismo texto, dos ejecuciones:
+Wake word ack ("Sí, Fede?"), same text, two runs:
 
-| | en vivo | cacheado |
+| | live | cached |
 | --- | --- | --- |
-| primer audio | 218 / 171 ms | **0 / 15 ms** |
+| first audio | 218 / 171 ms | **0 / 15 ms** |
 
-El caché son 26 clips (`WAKE_ACK_PHRASES` + `CLOSING_ACK_PHRASES` + `FILLER_PHRASES` + `SPOKEN`).
-Primera ejecución: 5.4 s de síntesis dentro del `warmup()`. Segunda: 0 sintetizados, 0.0 s, y el
-`warmup()` completo baja de 6.9 s a 1.3 s.
+The cache is 26 clips (`WAKE_ACK_PHRASES` + `CLOSING_ACK_PHRASES` + `FILLER_PHRASES` + `SPOKEN`).
+First run: 5.4 s of synthesis inside `warmup()`. Second: 0 synthesized, 0.0 s, and the
+full `warmup()` drops from 6.9 s to 1.3 s.
 
-`ttfa` del camino de chat normal contra la tanda 1 — sin regresión:
+`ttfa` of the normal chat path against batch 1 — no regression:
 
-| Turno | tanda 1 | tanda 2 |
+| Turn | batch 1 | batch 2 |
 | --- | --- | --- |
 | "Hola Kimmi, qué tal estás?" | 593 ms | 577 / 547 ms |
 | "Cuánto es diecisiete por veintitrés?" | 468 ms | 577 / 500 ms |
 | "Explícame qué es una GPU" | 750 ms | 844 / 1140 ms |
 
-El turno largo se mueve porque `synth1` sigue al largo de la primera frase que produce el LLM
-(343 / 375 / 500 ms), no por la capa de audio: en el acuse cacheado el sink añade 0–16 ms sobre
-`synth1`, que es todo lo que cuesta la tupla `(samples, notify)` de la deque.
+The long turn moves because `synth1` follows the length of the first sentence the LLM produces
+(343 / 375 / 500 ms), not because of the audio layer: in the cached ack the sink adds 0–16 ms over
+`synth1`, which is all the deque's `(samples, notify)` tuple costs.
 
-Con `FILLER_AFTER_MS = 0` forzado, el relleno suena antes que la voz (`filler=0`, `ttfa=781`) y la
-línea `[Kimmi]:` sale entera y sin cortes, que era la regresión temida. Con audio ya encolado, la
-guarda `has_emitted_audio / pending_seconds` lo suprime.
+With `FILLER_AFTER_MS = 0` forced, the filler plays before the voice (`filler=0`, `ttfa=781`) and the
+`[Kimmi]:` line comes out whole and unbroken, which was the feared regression. With audio already queued, the
+`has_emitted_audio / pending_seconds` guard suppresses it.
 
-Earcon (90 ms, pico 0.12, bordes exactamente a 0): score de wake word **0.0009** contra un umbral
-de 0.5, y 0 de 2 chunks marcados como voz por el VAD de barge-in, que además pide 400 ms seguidos.
-No dispara ninguno de los dos.
+Earcon (90 ms, peak 0.12, edges exactly at 0): wake word score **0.0009** against a threshold
+of 0.5, and 0 of 2 chunks flagged as speech by the barge-in VAD, which also requires 400 ms in a row.
+It triggers neither.
 
-### Tanda 3 — Internacionalización (implementada)
+### Batch 3 — Internationalization (implemented)
 
-> **Estado: hecha.** Inglés es el default (`KIMMI_LANG`, fallback `en`). Español se activa con
-> `KIMMI_LANG=es`. Todo lo hablado y las regexes viven en `engine/locale_config.py` y se leen por
-> llamada vía `current_locale()` / `set_locale()` (listo para la tanda 4).
+> **Status: done.** English is the default (`KIMMI_LANG`, fallback `en`). Spanish is enabled with
+> `KIMMI_LANG=es`. Everything spoken and the regexes live in `engine/locale_config.py` and are read per
+> call via `current_locale()` / `set_locale()` (ready for batch 4).
 
-Diseño original (resumen): un `Locale` congelado por idioma, un solo system prompt en inglés con
-`Always reply in {language_name}.`, schemas de tools en inglés fijo, markers de stdout neutros
-compartidos por los dos bridges, y un clip cache por locale.
+Original design (summary): a frozen `Locale` per language, a single English system prompt with
+`Always reply in {language_name}.`, tool schemas fixed in English, neutral stdout markers
+shared by both bridges, and a clip cache per locale.
 
-#### Decisiones al implementar
+#### Decisions when implementing
 
-- **Markers renombrados, no JSON.** Mismo formato `[Tag]:`. Desktop y backend actualizados juntos.
-  `[Kimmi]:` no se tocó (contrato de streaming del HUD).
-- **Schemas de tools y `_CLASSIFY_SYSTEM` en inglés fijo** (no locale). Las plantillas de
-  `confirmation_prompt` sí van al locale porque se hablan.
-- **`nomic-embed-text` se queda.** Memoria vacía; migrar a `bge-m3` sigue siendo gratis.
-- **Voz inglesa: `af_heart` @ 1.0.** Comparada con `af_bella`, `af_nicole` y `af_sarah` a la misma
-  frase: nicole arrastra (~13 s frente a ~9 s); heart/sarah/bella están cerca. Se eligió heart.
-  `1.05` acorta poco y suena más tenso; se queda en `1.0`. Español sigue en `ef_dora` @ 1.2.
-- **LLM: se queda `qwen2.5:3b`.** Contra `llama3.2:3b` en inglés: ttft medio 240 vs 312 ms, y
-  qwen es más corto (mejor para voz). llama suena bien pero no justifica el coste.
-- **Guardia anti-CJK en el system prompt.** Sin ella, qwen2.5:3b mete dígitos CJK ~1 de cada 12
-  respuestas en inglés cuando se le pide escribir números en palabras.
+- **Markers renamed, not JSON.** Same `[Tag]:` format. Desktop and backend updated together.
+  `[Kimmi]:` was not touched (HUD streaming contract).
+- **Tool schemas and `_CLASSIFY_SYSTEM` fixed in English** (not locale). The
+  `confirmation_prompt` templates do go into the locale because they are spoken.
+- **`nomic-embed-text` stays.** Empty memory; migrating to `bge-m3` is still free.
+- **English voice: `af_heart` @ 1.0.** Compared with `af_bella`, `af_nicole` and `af_sarah` on the same
+  sentence: nicole drags (~13 s vs ~9 s); heart/sarah/bella are close. Heart was chosen.
+  `1.05` shortens little and sounds tenser; it stays at `1.0`. Spanish stays on `ef_dora` @ 1.2.
+- **LLM: `qwen2.5:3b` stays.** Against `llama3.2:3b` in English: mean ttft 240 vs 312 ms, and
+  qwen is shorter (better for voice). llama sounds good but doesn't justify the cost.
+- **Anti-CJK guard in the system prompt.** Without it, qwen2.5:3b slips in CJK digits ~1 in 12
+  English replies when asked to write numbers in words.
 
-#### Resultados medidos
+#### Measured results
 
-Cobertura (13 cierres + 5 no-cierres, strip_wake, yes/no, rag_skip, confirm) en ambos idiomas:
-**todo OK.** Bridges: 21/21 desktop y 21/21 backend; los markers viejos en español ya no matchean.
+Coverage (13 closings + 5 non-closings, strip_wake, yes/no, rag_skip, confirm) in both languages:
+**all OK.** Bridges: 21/21 desktop and 21/21 backend; the old Spanish markers no longer match.
 
-STT, frase sintetizada con Kokoro y re-transcrita con Whisper `medium` beam 1:
+STT, sentence synthesized with Kokoro and re-transcribed with Whisper `medium` beam 1:
 
-| Idioma | con `stt_initial_prompt` | sin prompt |
+| Language | with `stt_initial_prompt` | without prompt |
 | --- | --- | --- |
-| en | "Kimmi" en 4/4, `avg_logprob` -0.06..-0.14 | "Kimmy" en 4/4 |
-| es | "Kimmi" en 3/3 | "Kimi" en 1/3 |
+| en | "Kimmi" in 4/4, `avg_logprob` -0.06..-0.14 | "Kimmy" in 4/4 |
+| es | "Kimmi" in 3/3 | "Kimi" in 1/3 |
 
-El bias prompt en inglés es crítico: sin él `strip_wake_phrase` deja de funcionar.
+The English bias prompt is critical: without it `strip_wake_phrase` stops working.
 
-`ttfa` del camino de chat (texto inyectado, sin mic) contra la tanda 2:
+Chat path `ttfa` (injected text, no mic) against batch 2:
 
-| Turno | tanda 2 (es) | tanda 3 en | tanda 3 es |
+| Turn | batch 2 (es) | batch 3 en | batch 3 es |
 | --- | --- | --- | --- |
-| saludo corto | 577 / 547 ms | 875 ms | 702 ms |
-| aritmética corta | 577 / 500 ms | 641 ms | 719 ms |
-| explicación GPU | 844 / 1140 ms | 2063 ms (`synth1=1483`) | 1782 ms (`synth1=938`, `filler=1203`) |
+| short greeting | 577 / 547 ms | 875 ms | 702 ms |
+| short arithmetic | 577 / 500 ms | 641 ms | 719 ms |
+| GPU explanation | 844 / 1140 ms | 2063 ms (`synth1=1483`) | 1782 ms (`synth1=938`, `filler=1203`) |
 
-Los turnos cortos se mueven con `synth1` (el inglés a 1.0 es más lento por chunk que el español a
-1.2, y la primera frase del LLM no es la misma cada tirada). El acuse cacheado sigue en
-`ttfa=0`. Cachés: 27 clips por locale en directorios distintos; segunda ejecución sintetiza 0.
+The short turns move with `synth1` (English at 1.0 is slower per chunk than Spanish at
+1.2, and the LLM's first sentence isn't the same on every run). The cached ack stays at
+`ttfa=0`. Caches: 27 clips per locale in separate directories; the second run synthesizes 0.
 
-#### Hallazgos post tanda 3 (resueltos o arrastrados)
+#### Findings after batch 3 (resolved or carried over)
 
-- `set_locale()` + prime de clips en background: resuelto en la tanda 4.
-- qwen2.5:3b sigue fallando aritmética corta ("thirty-four eleven" por 391) en ambos idiomas: no
-  es un problema de i18n, pero conviene no fiarse de él para números exactos sin la tool de calc.
-- El modelo aún se escapa a "How can I assist you today?" a veces pese a la prohibición explícita.
+- `set_locale()` + background clip priming: resolved in batch 4.
+- qwen2.5:3b still fails short arithmetic ("thirty-four eleven" for 391) in both languages: it's
+  not an i18n problem, but it's best not to trust it for exact numbers without the calc tool.
+- The model still sometimes slips into "How can I assist you today?" despite the explicit ban.
 
-### Tanda 4 — Cambio de idioma (implementada)
+### Batch 4 — Language switch (implemented)
 
-> **Estado: hecha.** En la misma sesión, sin reiniciar: comando explícito (camino principal) y
-> `detect_language` solo cuando el STT del locale activo ya falló. Autodetección en el camino
-> feliz = tanda 5.
+> **Status: done.** Within the same session, without restarting: explicit command (main path) and
+> `detect_language` only when the active locale's STT has already failed. Autodetection on the happy
+> path = batch 5.
 
-Tres capas, de más rápida a más lenta:
+Three layers, fastest to slowest:
 
-1. **Comando explícito (~0 ms)**: `match_language_switch()` sobre el transcript antes del LLM —
+1. **Explicit command (~0 ms)**: `match_language_switch()` on the transcript before the LLM —
    `"speak spanish"`, `"in english"`, `"habla en inglés"`, `"cambia a español"`, etc.
-   `apply_locale_switch` + frase pregrabada del idioma **nuevo** (`language_switched`). Si ya
-   estaba en ese idioma: `language_already`. Un pedido pegado en el mismo turno se ignora (el
-   STT fue con el idioma viejo).
-2. **Fallback por calidad**: `transcribe_with_locale_fallback` — si el STT falla, corre
-   `detect_language` (umbral 0.75), cambia locale y re-transcribe. No se usa en confirmaciones.
-3. **Nunca** `language=None` en el camino feliz.
+   `apply_locale_switch` + prerecorded phrase in the **new** language (`language_switched`). If it
+   was already in that language: `language_already`. A request attached in the same turn is ignored (the
+   STT ran with the old language).
+2. **Quality fallback**: `transcribe_with_locale_fallback` — if the STT fails, it runs
+   `detect_language` (threshold 0.75), switches locale and re-transcribes. Not used in confirmations.
+3. **Never** `language=None` on the happy path.
 
-Los clips del locale nuevo se ceban en un hilo daemon al cambiar; el ack hace fallback a
-síntesis en vivo si aún no están. Marker `  [Locale]:` → `processing` en ambos bridges.
+The new locale's clips are primed on a daemon thread when switching; the ack falls back to
+live synthesis if they aren't ready yet. Marker `  [Locale]:` → `processing` in both bridges.
 
-#### Resultados medidos
+#### Measured results
 
-- Tabla de comandos: 25/25 (18 positivos + 7 negativos).
-- `en → es` con `"speak Spanish"`: ack `"Vale, hablamos en español."`, voz `ef_dora`; chat
-  siguiente en español (`ttfa=780`).
-- Ya en `es` + `"habla en español"`: `language_already`, sin flip.
-- `es → en` con `"speak English"`: ack en inglés, voz `af_heart`.
-- Camino feliz sin switch: **sin** `lang_detect` / `lang_switch` en `[perf]` (`ttfa=969`).
-- Fallback forzado (STT en falla + audio español): `lang_switch=es`, transcript correcto
-  (`"Hola Kimmi, qué hora es..."`). `lang_detect` ~2 s en ese audio largo; solo se paga cuando
-  el turno ya iba mal.
-- Clip cache: 29 clips por locale; tras el primer switch el prime en background deja 0
-  resíntesis al volver.
+- Command table: 25/25 (18 positive + 7 negative).
+- `en → es` with `"speak Spanish"`: ack `"Vale, hablamos en español."`, voice `ef_dora`; next
+  chat in Spanish (`ttfa=780`).
+- Already in `es` + `"habla en español"`: `language_already`, no flip.
+- `es → en` with `"speak English"`: ack in English, voice `af_heart`.
+- Happy path without a switch: **no** `lang_detect` / `lang_switch` in `[perf]` (`ttfa=969`).
+- Forced fallback (failing STT + Spanish audio): `lang_switch=es`, correct transcript
+  (`"Hola Kimmi, qué hora es..."`). `lang_detect` ~2 s on that long audio; only paid when
+  the turn was already going badly.
+- Clip cache: 29 clips per locale; after the first switch, the background priming leaves 0
+  resyntheses when switching back.
 
-### Tanda 5 — Autodetección de idioma (implementada)
+### Batch 5 — Language autodetection (implemented)
 
-> **Estado: hecha.** `detect_language` en el camino feliz con Whisper **`tiny`** (modelo aparte
-> del STT `medium`); switch solo con evidencia fuerte + histéresis. Auto-switch **silencioso**
-> (sin `language_switched`); el ack hablado queda para el comando explícito. Flag
-> `LANG_AUTO_DETECT_ENABLED` para apagar sin revertir.
+> **Status: done.** `detect_language` on the happy path with Whisper **`tiny`** (a model separate
+> from the `medium` STT); switch only with strong evidence + hysteresis. **Silent** auto-switch
+> (no `language_switched`); the spoken ack is kept for the explicit command. Flag
+> `LANG_AUTO_DETECT_ENABLED` to turn it off without reverting.
 
-**Enfoque A — conservador.** Se detecta idioma en (casi) todos los turnos, pero el switch
-solo ocurre cuando hay evidencia fuerte. El comando explícito de la tanda 4 **sigue ganando**
-si aparece: es más barato y no tiene falsos positivos.
+**Approach A — conservative.** The language is detected on (almost) every turn, but the switch
+only happens with strong evidence. Batch 4's explicit command **still wins**
+if it appears: it is cheaper and has no false positives.
 
-#### Flujo
+#### Flow
 
 ```mermaid
 flowchart TD
-    Audio["audio del turno"] --> Detect["detect_language tiny"]
-    Detect --> Policy{"politica auto"}
+    Audio["turn audio"] --> Detect["detect_language tiny"]
+    Detect --> Policy{"auto policy"}
     Policy -->|"switch"| Apply["apply_locale_switch auto"]
-    Policy -->|"no"| Keep["locale actual"]
+    Policy -->|"no"| Keep["current locale"]
     Apply --> STT["transcribe_audio"]
     Keep --> STT
     STT --> Ok{"ok?"}
-    Ok -->|"sí"| Out["transcript"]
-    Ok -->|"no"| Fallback["fallback tanda4 sin re-detectar"]
-    Fallback -->|"otro idioma p>=0.75"| ApplyFB["apply_locale_switch stt-fallback"]
+    Ok -->|"yes"| Out["transcript"]
+    Ok -->|"no"| Fallback["batch 4 fallback without re-detecting"]
+    Fallback -->|"other language p>=0.75"| ApplyFB["apply_locale_switch stt-fallback"]
     ApplyFB --> Restt["re-STT"]
     Fallback -->|"no"| Fail["ok=False"]
 ```
 
-#### Política de switch (constantes en `assistant.py`)
+#### Switch policy (constants in `assistant.py`)
 
-1. `LANG_AUTO_MIN_PROB = 0.80` y audio ≥ `LANG_AUTO_MIN_AUDIO_SEC = 1.5`.
-2. Histéresis: **2** turnos seguidos en el otro idioma, **o** un turno ≥ 2.5 s con
+1. `LANG_AUTO_MIN_PROB = 0.80` and audio ≥ `LANG_AUTO_MIN_AUDIO_SEC = 1.5`.
+2. Hysteresis: **2** turns in a row in the other language, **or** one turn ≥ 2.5 s with
    `LANG_AUTO_INSTANT_PROB = 0.90`.
-3. Muletillas cortas no incrementan ni resetean la racha del otro idioma.
-4. Fallback tanda 4 (`LANG_DETECT_MIN_PROB = 0.75`) **salta** la histéresis; reutiliza el
-   detect del turno (sin segundo encode).
-5. `medium.detect_language` costaba ~2 s por el pad del encoder → detector dedicado `tiny`.
+3. Short filler words neither increase nor reset the other language's streak.
+4. Batch 4 fallback (`LANG_DETECT_MIN_PROB = 0.75`) **skips** the hysteresis; it reuses the
+   turn's detect (no second encode).
+5. `medium.detect_language` cost ~2 s because of the encoder padding → dedicated `tiny` detector.
 
-Confirmaciones (`_confirm_action`) siguen con `transcribe_audio` directo: sin detect ni flip.
+Confirmations (`_confirm_action`) still use `transcribe_audio` directly: no detect or flip.
 
-#### Resultados medidos (audio Kokoro, GPU)
+#### Measured results (Kokoro audio, GPU)
 
-| Caso | Resultado |
+| Case | Result |
 | --- | --- |
-| Muletilla `vale` ~0.5 s en sesión `en` | locale sigue `en`; streak 0 |
-| 2 frases ES ≥ 1.5 s | switch en el 2º turno (`lang_switch=es`, reason=auto); chat en ES |
-| 1 frase ES larga ≥ 2.5 s, p alta | switch inmediato (auto) |
-| `"speak Spanish"` | ack hablado; limpia histéresis |
-| Camino feliz EN | `lang_detect` ~140–170 ms; sin `lang_switch`; `ttfa` chat ~950 ms |
-| STT falla + audio otro idioma | `stt-fallback` sin esperar histéresis |
+| Filler word `vale` ~0.5 s in an `en` session | locale stays `en`; streak 0 |
+| 2 ES sentences ≥ 1.5 s | switch on the 2nd turn (`lang_switch=es`, reason=auto); chat in ES |
+| 1 long ES sentence ≥ 2.5 s, high p | immediate switch (auto) |
+| `"speak Spanish"` | spoken ack; clears the hysteresis |
+| EN happy path | `lang_detect` ~140–170 ms; no `lang_switch`; chat `ttfa` ~950 ms |
+| STT fails + audio in the other language | `stt-fallback` without waiting for the hysteresis |
 
-Nota: el roadmap estimaba 20–40 ms; con `tiny` en este hardware queda ~150 ms. Usar `medium`
-para detectar regeneraría ~2 s/turno y rompería el presupuesto de `ttfa`.
+Note: the roadmap estimated 20–40 ms; with `tiny` on this hardware it's ~150 ms. Using `medium`
+to detect would bring back ~2 s/turn and break the `ttfa` budget.
 
-#### Fuera de alcance
+#### Out of scope
 
-- **Code-switching dentro de una frase**: sigue "un turno, un idioma".
-- Autodetección con `language=None` en el STT del camino feliz: sigue prohibida.
-- Más de dos idiomas: esta tanda solo arbitra `en` ↔ `es`.
+- **Code-switching within a sentence**: still "one turn, one language".
+- Autodetection with `language=None` in the happy-path STT: still forbidden.
+- More than two languages: this batch only arbitrates `en` ↔ `es`.
 
-Depende de: tanda 4 (comando + fallback + STT multilingüe) y del holder de locale de la 3.
-
----
-
-## 9. Preguntas abiertas
-
-- **Embeddings multilingües.** Cerrado en tanda 3: nos quedamos con `nomic-embed-text`. Revisar
-  si el RAG cross-lingual duele cuando haya recuerdos reales; migrar a `bge-m3` sigue siendo
-  gratis mientras `memory/` esté vacía.
-- **LLM para inglés.** Cerrado en tanda 3: `qwen2.5:3b` gana a `llama3.2:3b` en ttft y brevedad.
-- **Voz en inglés.** Cerrado en tanda 3: `af_heart` @ 1.0.
-- **`large-v3-turbo`.** Pendiente de medir contra `medium` con beam 1.
-- **Code-switching** dentro de una misma frase (mezclar inglés y español). Whisper multilingüe lo
-  tolera, pero el TTS no: `lang` es un parámetro por llamada. La tanda 5 lo deja fuera de alcance
-  a propósito: sigue valiendo "un turno, un idioma".
-- **Aritmética del 3B.** qwen2.5:3b inventa productos cortos en ambos idiomas; la tool `calc`
-  (hoy apagada) es el remedio real, no el prompt.
+Depends on: batch 4 (command + fallback + multilingual STT) and batch 3's locale holder.
 
 ---
 
-## 10. Cómo medir
+## 9. Open questions
 
-Métrica principal: **TTFA**, desde el retorno de `record_user_audio_vad` (fin de habla) hasta el
-primer bloque no silencioso entregado por el callback de audio.
+- **Multilingual embeddings.** Closed in batch 3: we stay with `nomic-embed-text`. Review
+  whether cross-lingual RAG hurts once there are real memories; migrating to `bge-m3` is still
+  free while `memory/` is empty.
+- **LLM for English.** Closed in batch 3: `qwen2.5:3b` beats `llama3.2:3b` on ttft and brevity.
+- **English voice.** Closed in batch 3: `af_heart` @ 1.0.
+- **`large-v3-turbo`.** Pending a measurement against `medium` with beam 1.
+- **Code-switching** within one sentence (mixing English and Spanish). Multilingual Whisper
+  tolerates it, but the TTS doesn't: `lang` is a per-call parameter. Batch 5 leaves it out of scope
+  on purpose: "one turn, one language" still holds.
+- **3B arithmetic.** qwen2.5:3b makes up short products in both languages; the `calc` tool
+  (off today) is the real remedy, not the prompt.
 
-Batería fija de 5 casos, para poder comparar entre tandas:
+---
 
-1. Chat corto ("qué hora es" / "how are you").
-2. Chat corto con hit de memoria (dispara el RAG).
-3. Respuesta larga de varias frases (mide los huecos entre frases y el adelanto de la síntesis).
-4. Barge-in a mitad de respuesta.
-5. Turno de seguimiento dentro de una sesión activa (mide el tiempo muerto post-TTS).
+## 10. How to measure
 
-Se reporta la línea `[perf]` de cada caso, antes y después. Cualquier tanda que no mueva estos
-números no cumplió su objetivo.
+Main metric: **TTFA**, from the return of `record_user_audio_vad` (end of speech) to the
+first non-silent block delivered by the audio callback.
+
+Fixed battery of 5 cases, to compare between batches:
+
+1. Short chat ("qué hora es" / "how are you").
+2. Short chat with a memory hit (triggers the RAG).
+3. Long multi-sentence reply (measures the gaps between sentences and how far ahead synthesis runs).
+4. Barge-in halfway through a reply.
+5. Follow-up turn within an active session (measures the post-TTS dead time).
+
+Report each case's `[perf]` line, before and after. Any batch that doesn't move these
+numbers didn't meet its goal.

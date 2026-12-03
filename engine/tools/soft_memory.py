@@ -11,8 +11,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List
 
-import ollama
-
+import llm
 from locale_config import current_locale
 from tools.memory import DEDUP_DISTANCE, MAX_FACT_CHARS, memory_db
 
@@ -161,24 +160,16 @@ def _extract_facts(
     if assistant_text:
         user_payload += f"\n\nAssistant replied (context only, do not mine new facts):\n{assistant_text[:500]}"
 
-    response = ollama.chat(
-        model=model,
-        messages=[
+    response = llm.chat(
+        [
             {"role": "system", "content": _EXTRACT_SYSTEM},
             {"role": "user", "content": user_payload},
         ],
-        keep_alive="24h",
-        options={
-            "temperature": 0.1,
-            "num_predict": _EXTRACT_NUM_PREDICT,
-        },
+        model=model,
+        temperature=0.1,
+        max_tokens=_EXTRACT_NUM_PREDICT,
     )
-    raw = ""
-    if isinstance(response, dict):
-        raw = str((response.get("message") or {}).get("content") or "")
-    else:
-        message = getattr(response, "message", None)
-        raw = str(getattr(message, "content", "") or "")
+    raw = response.content
     return _parse_facts_json(raw, user_text)
 
 
