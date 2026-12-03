@@ -96,8 +96,8 @@ Overrides: `KIMMI_STT_DEVICE` (`auto` / `cuda` / `cpu`), `KIMMI_STT_COMPUTE_TYPE
 
 ## Requirements
 
-- Windows 11 or macOS (Apple Silicon). On macOS, `focus_window` is not implemented yet
-  and the clipboard needs `pyperclip` (see ROADMAP_3, phase E)
+- Windows 11 or macOS (Apple Silicon). The OS-specific parts of `launch_app`,
+  `focus_window` and the clipboard live in `platform_support/` (see "Desktop tools on macOS")
 - Python 3.12+ with the engine venv (`engine/proj-env`)
 - [Ollama](https://ollama.com) running, with:
 
@@ -561,6 +561,20 @@ Full details in [Kimmi's memory](#kimmis-memory). Summary:
 - *"Open the browser with the work profile"* → `launch_app` + `profile=work`
 - Workspace alias: `assistant` points to the project (configurable by env)
 
+### Desktop tools on macOS
+
+- `launch_app` uses `open -a`: VS Code, Cursor, the first installed of Chrome, Brave,
+  Edge, Firefox or Safari, and iTerm or Terminal. `KIMMI_<APP>_PATH` accepts an app
+  name (`Arc`), an `.app` bundle or an executable. The `work` profile
+  (`KIMMI_BROWSER_PROFILE_WORK`, default `Profile 1`; see `chrome://version` for
+  yours) works on Chromium browsers only.
+- `focus_window` with an `app_id` brings the app forward with no permission needed.
+  By window title it goes through System Events and needs the **Accessibility**
+  permission (System Settings → Privacy & Security → Accessibility) for the app that
+  runs Kimmi (Terminal, iTerm or the desktop app's Python); without it Kimmi says so.
+- The clipboard uses `pyperclip` (pbcopy/pbpaste).
+- On Linux, `focus_window` isn't implemented and is not offered to the LLM.
+
 ### Clipboard and calculations
 
 - *"What's on the clipboard?"* / *"Copy this text …"* → `manage_clipboard`
@@ -643,6 +657,7 @@ Scripts in [`tests/`](tests/) that call the real models and score the behavior. 
 | `tests/eval_stt.py` | Whisper WER and latency by size. Uses phrases synthesized with Kokoro and, if present, your recordings in `tests/audio/` (`es_something.wav` + `es_something.txt`, 16 kHz mono). |
 | `tests/test_llm_anthropic.py` | Offline unit tests of the Claude provider's translation (no key, no tokens). |
 | `tests/test_llm_switching.py` | Offline unit tests of roles, the provider switch, the local fallback and the voice command. |
+| `tests/test_platform_support.py` | Offline unit tests of the platform layer: launch argv per OS, macOS focus, hidden tools. |
 | `tests/smoke_claude.py` | Live check of the Claude provider (needs `ANTHROPIC_API_KEY`; costs a few cents). |
 
 From `engine/`:
@@ -658,7 +673,7 @@ proj-env\Scripts\python.exe tests\eval_stt.py --sizes medium small
 # macOS
 proj-env/bin/python tests/eval_intent.py
 proj-env/bin/python tests/eval_tools.py --model claude-opus-5-5
-proj-env/bin/python -m unittest tests.test_llm_anthropic tests.test_llm_switching
+proj-env/bin/python -m unittest tests.test_llm_anthropic tests.test_llm_switching tests.test_platform_support
 ```
 
 `eval_intent.py` and `eval_tools.py` exit with code 1 if any case fails.

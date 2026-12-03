@@ -1,10 +1,11 @@
-"""Registro central de tools: schemas Ollama + handlers."""
+"""Central tool registry: schemas sent to the LLM + their handlers."""
 from __future__ import annotations
 
 import json
 import os
 from typing import Callable, Dict, List, Optional, Tuple
 
+import platform_support
 from tools.app_allowlist import list_allowed_app_ids
 from tools.cursor_agent import run_cursor_agent
 from tools.exec_python_repl import exec_python_repl
@@ -782,6 +783,13 @@ def build_tools(
     }
     if enable_demo_jobs:
         handlers["run_demo_long_job"] = _demo_job
+
+    # Tools this OS can't run are left out, so the LLM never picks them.
+    unsupported = platform_support.UNSUPPORTED_TOOLS
+    if unsupported:
+        schema = [e for e in schema if e.get("function", {}).get("name") not in unsupported]
+        for name in unsupported:
+            handlers.pop(name, None)
 
     return schema, handlers
 

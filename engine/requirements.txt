@@ -64,6 +64,8 @@ pycparser==3.0
 pydantic==2.13.4
 pydantic_core==2.46.4
 pyparsing==3.3.2
+# Clipboard tool (pbcopy/pbpaste on macOS; Win32 fallback stays on Windows)
+pyperclip==1.11.0
 python-dateutil==2.9.0.post0
 PyYAML==6.0.3
 rdflib==7.6.0

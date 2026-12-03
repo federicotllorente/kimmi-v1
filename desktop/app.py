@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 import theme
-from aspect_lock import handle_sizing
+from aspect_lock import handle_sizing, lock_aspect_macos
 from bridge import EngineBridge, ui_bus_mode
 from chat_window import ChatWindow
 from mosquitto_supervisor import MosquittoSupervisor
@@ -55,6 +55,7 @@ class KimmiWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("KIMMI")
+        self._aspect_locked = False
         self.resize(WINDOW_SIZE, WINDOW_SIZE)
         self.setMinimumSize(MIN_WINDOW_SIZE, MIN_WINDOW_SIZE)
         self.setWindowFlags(
@@ -181,6 +182,16 @@ class KimmiWindow(QMainWindow):
                 print("[desktop] MQTT unavailable; dual mode will use stdout", flush=True)
 
         self.bridge.start()
+
+    def showEvent(self, event):  # noqa: N802
+        super().showEvent(event)
+        # macOS has no WM_SIZING: NSWindow keeps the ratio itself once told to
+        if sys.platform == "darwin" and not self._aspect_locked:
+            try:
+                self._aspect_locked = lock_aspect_macos(self, WINDOW_ASPECT)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[desktop] aspect lock unavailable on macOS: {exc}", flush=True)
+                self._aspect_locked = True  # don't retry on every show
 
     def nativeEvent(self, event_type, message):  # noqa: N802
         # Keep the window square while the user drags an edge or corner

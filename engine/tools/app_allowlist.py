@@ -1,25 +1,26 @@
 """Shared application allowlist for launch_app / focus_window.
 
-Windows-first; paths can be overridden with environment variables.
-Requires: nothing extra (stdlib). On Windows, focus uses ctypes.
+Paths can be overridden with environment variables (LAUNCH_PATH_ENV). How each
+app is found, launched and focused on each OS lives in platform_support.
 """
 from __future__ import annotations
 
 import os
-import platform
 import re
-import shutil
 from dataclasses import dataclass
 from typing import Dict, List, Optional
+
+import platform_support
 
 
 @dataclass(frozen=True)
 class AppEntry:
-    """Entrada de una app permitida."""
+    """An allowlisted app."""
 
     id: str
     display_name: str
-    # Process names (without .exe) used to focus windows.
+    # Windows process names (without .exe) used to focus windows.
+    # macOS names and bundle ids: platform_support/macos.py (MAC_APPS).
     process_names: tuple
     # Typical title substrings (focus fallback).
     title_hints: tuple
@@ -63,7 +64,7 @@ APP_CATALOG: Dict[str, AppEntry] = {
 
 
 # Workspace aliases: short key → path. Env KIMMI_WORKSPACE_<ALIAS> takes priority.
-# Ejemplo: KIMMI_WORKSPACE_ASSISTANT=C:\Users\...\ai-assistant-test
+# Example: KIMMI_WORKSPACE_ASSISTANT=C:\Users\...\ai-assistant-test
 WORKSPACE_ALIASES: Dict[str, str] = {
     "assistant": os.path.realpath("."),
 }
@@ -95,7 +96,7 @@ def resolve_workspace_alias(name: str) -> Optional[str]:
 
 
 def browser_profile_args(profile: str) -> List[str]:
-    """Flags allowlisted para perfiles de navegador (default|work)."""
+    """Allowlisted browser profile flags (default|work). Chromium browsers only."""
     profile = (profile or "default").strip().lower()
     if profile in ("", "default"):
         return []
@@ -108,98 +109,22 @@ def browser_profile_args(profile: str) -> List[str]:
     return []
 
 
-def _env_path(var_name: str) -> Optional[str]:
-    value = os.environ.get(var_name, "").strip()
-    return value or None
-
+# Per-app executable override (an .app name or bundle is fine on macOS).
+LAUNCH_PATH_ENV: Dict[str, str] = {
+    "vscode": "KIMMI_VSCODE_PATH",
+    "cursor": "KIMMI_CURSOR_PATH",
+    "browser": "KIMMI_BROWSER_PATH",
+    "terminal": "KIMMI_TERMINAL_PATH",
+}
 
 
 def resolve_launch_command(app_id: str) -> Optional[List[str]]:
-    """Return the base argv to launch the app, or None if the executable isn't found."""
+    """Return the base argv to launch the app, or None if the executable isn't found.
+
+    The per-OS lookup lives in platform_support (Windows paths, `open -a` on macOS).
+    """
     app = get_app(app_id)
     if app is None:
         return None
-
-    system = platform.system()
-
-    if app_id == "vscode":
-        custom = _env_path("KIMMI_VSCODE_PATH")
-        if custom:
-            return [custom]
-        which = shutil.which("code")
-        if which:
-            return [which]
-        if system == "Windows":
-            candidates = [
-                os.path.expandvars(r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe"),
-                r"C:\Program Files\Microsoft VS Code\Code.exe",
-            ]
-            for path in candidates:
-                if os.path.isfile(path):
-                    return [path]
-        return None
-
-    if app_id == "cursor":
-        custom = _env_path("KIMMI_CURSOR_PATH")
-        if custom:
-            return [custom]
-        which = shutil.which("cursor")
-        if which:
-            return [which]
-        if system == "Windows":
-            candidates = [
-                os.path.expandvars(r"%LOCALAPPDATA%\Programs\cursor\Cursor.exe"),
-                os.path.expandvars(r"%LOCALAPPDATA%\Programs\Cursor\Cursor.exe"),
-            ]
-            for path in candidates:
-                if os.path.isfile(path):
-                    return [path]
-        return None
-
-    if app_id == "browser":
-        custom = _env_path("KIMMI_BROWSER_PATH")
-        if custom:
-            return [custom]
-        if system == "Windows":
-            for name in ("msedge", "chrome", "firefox", "brave"):
-                which = shutil.which(name)
-                if which:
-                    return [which]
-            edge = os.path.expandvars(
-                r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"
-            )
-            if not os.path.isfile(edge):
-                edge = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
-            if os.path.isfile(edge):
-                return [edge]
-            chrome = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
-            if os.path.isfile(chrome):
-                return [chrome]
-        else:
-            for name in ("google-chrome", "chromium", "firefox", "brave"):
-                which = shutil.which(name)
-                if which:
-                    return [which]
-        return None
-
-    if app_id == "terminal":
-        custom = _env_path("KIMMI_TERMINAL_PATH")
-        if custom:
-            return [custom]
-        if system == "Windows":
-            wt = shutil.which("wt")
-            if wt:
-                return [wt]
-            wt_path = os.path.expandvars(
-                r"%LOCALAPPDATA%\Microsoft\WindowsApps\wt.exe"
-            )
-            if os.path.isfile(wt_path):
-                return [wt_path]
-            # Fallback razonable en Windows.
-            return ["powershell"]
-        which = shutil.which("x-terminal-emulator") or shutil.which("gnome-terminal")
-        if which:
-            return [which]
-        return None
-
-    return None
+    custom = os.environ.get(LAUNCH_PATH_ENV.get(app.id, ""), "").strip() or None
+    return platform_support.launch_command(app.id, custom)

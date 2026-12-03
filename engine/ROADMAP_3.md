@@ -194,7 +194,7 @@ wins). Never in `llm.toml` nor in any versioned file.
 | **B** | Anthropic provider (official SDK), format translation, streaming to TTS | A | Code done; live check pending (needs the key) |
 | **C** | Hot switching (voice, tray, MQTT) + offline fallback | B | Code done; live check pending (needs the key) |
 | **D** | macOS: "it starts" (dependencies, devices, audio, Mosquitto) | — (in parallel with A–C) | Done |
-| **E** | macOS: tool and HUD parity | D | Pending |
+| **E** | macOS: tool and HUD parity | D | Code done; checked on the Mac (Windows regression check pending) |
 
 A–C and D–E are independent: they touch different files except `assistant.py`
 (LLM calls vs. loading the audio models). If done in parallel, finish D before
@@ -448,6 +448,29 @@ Mosquitto and the engine, and a voice turn completes end to end.
 - Tools with no macOS implementation don't appear in the schema sent to the LLM.
 - The HUD keeps its square aspect ratio when resized on macOS.
 
+### 9.3 As implemented
+
+- `platform_support/` picks `windows`, `macos` or `other` once at import; each module
+  exposes `UNSUPPORTED_TOOLS`, `launch_command`, `launch_argv`, `focus_window`,
+  `get_clipboard` and `set_clipboard`. The Windows code was moved there unchanged.
+- macOS launch: `open -a <App>` for the first installed app (Launch Services,
+  `open -Ra`); with browser profile flags, `open -na <App> --args --profile-directory=…`
+  (Chromium only; dropped for Safari/Firefox).
+- macOS focus: `tell application id <bundle> to activate` if running (no permission);
+  by title, a System Events script that gets the title as an argument (never spliced
+  into the script). Missing Accessibility or Automation → a message saying where to
+  enable it.
+- Clipboard: `pyperclip==1.11.0` in requirements; fallback pbcopy/pbpaste on macOS,
+  Win32 on Windows.
+- `tools/registry.py` drops `UNSUPPORTED_TOOLS` from the schema and the handlers
+  (`focus_window` on Linux).
+- HUD: `NSWindow.contentAspectRatio` set in `showEvent` through the Objective-C runtime
+  with ctypes (no pyobjc). Checked: the ratio reads back as 1:1.
+- Checked on the Mac: 46 unit tests, tools eval 21/21, clipboard round trip with
+  non-ASCII text, launching iTerm and Chrome, focusing iTerm and Chrome, focus by title
+  returns the Accessibility message. Still to check by hand: dragging the HUD's corner,
+  Retina rendering, the menu bar tray, the wake word models with the Mac's microphone.
+
 ---
 
 ## 10. Configuration and secrets
@@ -473,7 +496,7 @@ Mosquitto and the engine, and a voice turn completes end to end.
 | B | `engine/llm/anthropic_provider.py`, `tests/{test_llm_anthropic,smoke_claude}.py` | `llm/config.py`, `tools/llm_cloud.py`, `requirements` (`anthropic`) |
 | C | `engine/llm/fallback.py`, `llm.example.toml`, `tests/test_llm_switching.py` | `llm/config.py`, `locale_config.py` (`match_llm_switch` + phrases), `assistant.py`, `mqtt_bus.py`, `desktop/{app,mqtt_client,chat_window}.py` |
 | D | `engine/device.py` | `requirements.txt`, `assistant.py` (model loading), `desktop/mosquitto_supervisor.py`, READMEs |
-| E | `engine/platform_support/{__init__,windows,macos}.py` | `tools/{focus_window,app_allowlist,launch_app,manage_clipboard,registry}.py`, `desktop/{aspect_lock,app}.py` |
+| E | `engine/platform_support/{__init__,windows,macos,other}.py`, `tests/test_platform_support.py` | `tools/{focus_window,app_allowlist,launch_app,manage_clipboard,registry}.py`, `desktop/{aspect_lock,app}.py` |
 
 ---
 
@@ -501,6 +524,6 @@ Mosquitto and the engine, and a voice turn completes end to end.
 - [x] Fallback to local with a notice when Claude is unavailable (offline tests; live check pending).
 - [ ] No key in the repo or in versioned files.
 - [x] Kimmi starts and completes voice turns on macOS.
-- [ ] Tools ported or cleanly disabled on macOS.
+- [x] Tools ported or cleanly disabled on macOS.
 - [ ] Windows with no regressions.
 - [x] READMEs with instructions for Windows and macOS.
