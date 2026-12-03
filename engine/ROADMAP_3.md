@@ -5,9 +5,7 @@
 > **one phase at a time**.
 >
 > Related: [`ROADMAP.md`](ROADMAP.md) (i18n + latency) and
-> [`ROADMAP_2.md`](ROADMAP_2.md) (MQTT, jobs, research). Project that depends on
-> this roadmap: `~/Projects/interview-coach` (`PLAN.md` §12, voice interview
-> practice).
+> [`ROADMAP_2.md`](ROADMAP_2.md) (MQTT, jobs, research).
 >
 > Last updated: 2026-12-03
 
@@ -502,11 +500,6 @@ Mosquitto and the engine, and a voice turn completes end to end.
 
 ## 12. Relation to other projects
 
-- **interview-coach** (`~/Projects/interview-coach/PLAN.md`): voice interview
-  practice uses Kimmi as the voice layer (STT/TTS). The interviewer runs in
-  interview-coach with Claude, so it **doesn't depend** on Phase B, but it does
-  benefit from D–E (practicing from the Mac). The integration (direct import or an
-  MCP client in Kimmi) is decided there.
 - **MCP client in Kimmi** (future, outside this roadmap): once the `llm/` layer
   exists, it fits as another tool source in `registry.py`.
 - **HP mini PC as Kimmi's "brain"** (future): Ollama and storage could live
@@ -522,7 +515,7 @@ Mosquitto and the engine, and a voice turn completes end to end.
 - [ ] Claude works in chat, tools, forced tool and summaries, in es and en.
 - [x] Provider switch by voice, tray and MQTT, without a restart (offline tests; live check pending).
 - [x] Fallback to local with a notice when Claude is unavailable (offline tests; live check pending).
-- [ ] No key in the repo or in versioned files.
+- [x] No key in the repo or in versioned files.
 - [x] Kimmi starts and completes voice turns on macOS.
 - [x] Tools ported or cleanly disabled on macOS.
 - [ ] Windows with no regressions.

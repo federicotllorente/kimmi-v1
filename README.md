@@ -1,8 +1,10 @@
 # Kimmi
 
-A voice assistant that runs entirely on my PC: wake word, speech-to-text, a local LLM
-with tools, and text-to-speech, in Spanish and English. It can search the web, run long
-research jobs, remember facts, work with my files and code, and see through a camera.
+A voice assistant that runs on my own computer: wake word, speech-to-text, an LLM with
+tools, and text-to-speech, in Spanish and English. The model is local by default
+(Qwen through Ollama), and I can switch to Anthropic's Claude by voice when I want a
+stronger one. It can search the web, run long research jobs, remember facts, work with
+my files and code, and see through a camera.
 
 <!-- Demo GIF goes here: docs/images/demo.gif -->
 
@@ -16,7 +18,14 @@ research jobs, remember facts, work with my files and code, and see through a ca
 ## Highlights
 
 - **Local first.** Speech recognition, the language model and the voice all run on the
-  PC (an 8 GB GPU is enough). Nothing leaves the machine unless a tool needs the web.
+  computer (an 8 GB GPU is enough). Nothing leaves the machine unless a tool needs the
+  web or you switch to Claude.
+- **Local or Claude, switched live.** Say "use Claude" or "switch to the local model",
+  or pick it from the tray menu, without restarting. If Claude can't be reached, the
+  turn is answered locally and Kimmi tells you so. All model calls go through one small
+  provider layer ([`engine/llm/`](engine/llm/)).
+- **Windows and macOS.** CUDA on Windows with an NVIDIA GPU, CPU on Apple Silicon. Tools
+  that can't be ported are disabled cleanly.
 - **Natural turn-taking.** Say "Hey Kimmi, what's the weather like?" in one breath, or
   call her first and wait. You can interrupt her while she speaks (barge-in), and the
   conversation stays open for a while without repeating the wake word.
@@ -39,7 +48,7 @@ flowchart TD
     Mic["Microphone"] --> Wake["Wake word<br/>openWakeWord"]
     Wake --> VAD["End of speech<br/>Silero VAD"]
     VAD --> STT["Speech to text<br/>faster-whisper"]
-    STT --> LLM["Local LLM + tools<br/>Ollama (Qwen 2.5)"]
+    STT --> LLM["LLM + tools<br/>Ollama (Qwen 2.5) or Claude"]
     LLM --> TTS["Text to speech<br/>Kokoro"]
     TTS --> Speaker["Speaker"]
     LLM <--> Tools["Tools<br/>web, files, code, memory,<br/>vision, jobs…"]
@@ -54,8 +63,8 @@ flowchart TD
    the "yes?" and transcribes it directly.
 3. **Transcription.** [faster-whisper](https://github.com/SYSTRAN/faster-whisper)
    detects the language and turns the audio into text.
-4. **Thinking.** A local model through [Ollama](https://ollama.com) decides whether this
-   is small talk or a task. For tasks, it picks and calls tools, and says a short filler
+4. **Thinking.** A local model through [Ollama](https://ollama.com) (or Claude, through
+   the official Anthropic SDK) decides whether this is small talk or a task. For tasks, it picks and calls tools, and says a short filler
    ("one moment…") if they take a while.
 5. **Speaking.** [Kokoro](https://github.com/thewh1teagle/kokoro-onnx) reads the answer
    aloud. In conversation it speaks in chunks while the model is still writing, so she
@@ -82,14 +91,15 @@ Every tool with side effects asks for confirmation first. The full list lives in
 
 | Folder | What |
 |--------|------|
-| [`engine/`](engine/) | The voice pipeline and the tools: the assistant itself. [Engine README](engine/README.md) (in Spanish for now). |
+| [`engine/`](engine/) | The voice pipeline and the tools: the assistant itself. [Engine README](engine/README.md). |
 | [`desktop/`](desktop/) | The HUD: PySide6 + OpenGL wave, chat window, tray icon. Starts the broker and the engine for you. [Desktop README](desktop/README.md). |
 | `backend/`, `frontend/` | An early web prototype (FastAPI + Vite). Deprecated, kept for reference. |
 
 ## Getting started
 
-Windows 10 or 11 (window focus and part of the clipboard use the Win32 API), Python 3.12,
-a microphone, and a GPU with about 8 GB of memory for a smooth experience.
+Windows 10/11 or macOS on Apple Silicon, Python 3.12 and a microphone. On Windows, an
+NVIDIA GPU with about 8 GB of memory gives the smoothest experience. The steps below are
+for Windows; the [engine README](engine/README.md#macos-apple-silicon) has the macOS ones.
 
 1. **Ollama** with the models:
 
@@ -124,7 +134,7 @@ a microphone, and a GPU with about 8 GB of memory for a smooth experience.
    running, then the engine. When the engine prints `=== KIMMI READY ===`, say
    "Hey Kimmi".
 
-Optional: SearXNG for web search, [ripgrep](https://github.com/BurntSushi/ripgrep) for
+Optional: an `ANTHROPIC_API_KEY` in `engine/.env` (gitignored) to use Claude, SearXNG for web search, [ripgrep](https://github.com/BurntSushi/ripgrep) for
 code search, the Docker CLI, and a `CURSOR_API_KEY` environment variable for the Cursor
 agent. The engine README covers every setting.
 
@@ -141,6 +151,8 @@ Everything Kimmi does is published under `kimmi/`:
 | `kimmi/jobs/progress`, `kimmi/jobs/done`, `kimmi/jobs/failed` | background jobs |
 | `kimmi/notify` | toasts for the desktop |
 | `kimmi/tts/active` | whether she is speaking |
+| `kimmi/llm/state` | which provider is active and serving, and the model of each role (retained) |
+| `kimmi/llm/set` | (she listens) switch between `local` and `claude` |
 | `kimmi/wake` | (she listens) start listening as if she had heard the wake word, e.g. from a button |
 
 To see vision, Kimmi reads `robot/vision/objects` and writes the names to look for to
@@ -164,8 +176,10 @@ python tests/test_device_audio.py
 - [x] Desktop HUD over MQTT
 - [x] Speaking and listening through a small ESP32 touch-screen device
 - [x] Seeing through robot-vision
+- [x] Local or Claude, switched at runtime with a local fallback
+- [x] macOS support
+- [ ] Multi-step tool use (an agent loop instead of one tool per turn)
 - [ ] Moving the [robot arm](https://github.com/federicotllorente/robot-arm) by voice
-- [ ] English documentation for the engine
 
 ## License
 

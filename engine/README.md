@@ -1,6 +1,6 @@
 # Kimmi — local voice assistant
 
-Kimmi is a voice AI assistant that runs **on your machine**. It listens for a wake word, transcribes what you say, reasons with a local LLM ([Ollama](https://ollama.com)) and can use scoped **tools**: open apps, search the web, background jobs (research / competition analysis), Docker, etc.
+Kimmi is a voice AI assistant that runs **on your machine**. It listens for a wake word, transcribes what you say, reasons with a local LLM ([Ollama](https://ollama.com)) and can use scoped **tools**: opening apps, searching the web, background jobs (research, competition analysis), Docker and more. It can also switch to Anthropic's Claude at runtime when you want a stronger model (see [Local or Claude](#local-or-claude)).
 
 Replies are short and spoken (TTS), in **Spanish or English** (switched by command or detected automatically). Actions with side effects ask for **confirmation** by voice.
 
@@ -212,28 +212,6 @@ Kimmi runs on local models (Ollama) by default. To use Claude:
    - from the desktop tray: **Model → Local / Claude**;
    - over MQTT: `mosquitto_pub -t kimmi/llm/set -m '{"active": "claude"}'`.
 
-Y el engine se suscribe a:
-
-- `kimmi/wake` — `{source}` (no retenido): empieza a escuchar como si hubiera oído la wake word (botón táctil del ESP32 en `touch-screen-esp32-test`). Los mensajes retenidos se ignoran, y los que llegan durante una sesión se descartan.
-
-El engine publica desde [`mqtt_bus.py`](mqtt_bus.py). Al cerrar el desktop: MQTT → engine → Mosquitto **solo si** Kimmi lo spawneó (si el puerto ya estaba ocupado, no lo mata). Detalles en [`../desktop/README.md`](../desktop/README.md).
-
-### Voz en el dispositivo ESP32
-
-Con el dispositivo táctil de [`touch-screen-esp32-test`](../../touch-screen-esp32-test) conectado, la voz de Kimmi sale por **su altavoz** y el PC queda en silencio; si se desconecta o se apaga, Kimmi vuelve a los altavoces del PC sola, incluso a mitad de una conversación. Se decide para cada trozo de audio.
-
-- [`device_audio.py`](device_audio.py): servidor TCP (puerto **8765**) al que se conecta el ESP32, el `DeviceSink` que envía el audio a ritmo real (16 kHz, 16 bits, mono; la voz de Kokoro de 24 kHz se convierte con `scipy.signal.resample_poly`) y el `RoutedSink`, que elige entre el dispositivo y el `AudioSink` local. `assistant.py` solo cambia la línea donde crea `audio_sink`.
-- Protocolo: tramas `tipo (1) + longitud (2, big endian) + datos`. El dispositivo saluda con `HELLO` (versión + frecuencia, que debe ser 16000); el PC envía `AUDIO`, `CLEAR` (barge-in: el dispositivo corta con un fundido de 16 ms) y `PING`; los dos lados mandan un latido cada 2 s y cortan a los 6 s de silencio.
-- Variables: `KIMMI_DEVICE_AUDIO=0` desactiva el servidor; `KIMMI_DEVICE_AUDIO_PORT` cambia el puerto.
-- Hace falta una regla de firewall de entrada para el puerto (ver el README del dispositivo).
-- **Micrófono**: con el dispositivo conectado, `mic_stream` (y el flujo del monitor de barge-in) lee del micrófono del ESP32 (`RoutedMicStream`: mismos `read()` / `get_read_available()` / `close()` que un stream de PyAudio); si se desconecta, vuelve al del PC, descartando antes lo que se acumuló en su buffer. Como Kimmi lee el micrófono desde dos hilos, cada lector tiene su propia cola (`MicQueue`) y el enlace reparte cada trozo a todas. Si el audio se atasca, `read()` devuelve silencio al ritmo real, para que el VAD y los temporizadores sigan funcionando.
-- **Periodo de gracia**: si el dispositivo se desconecta, el micrófono espera hasta 5 s a que vuelva (oyendo silencio a ritmo real) antes de pasar al del PC; si vuelve a tiempo, no hay salto. Cada desconexión dice su razón y cuánto había durado la conexión (`ESP32 disconnected after 12 s: ...`). Los envíos esperan hasta 3 s al dispositivo antes de abandonarlo.
-- El dispositivo anuncia en el saludo si tiene micrófono (byte de capacidades): con un firmware antiguo sin él, se sigue usando el del PC.
-- El dispositivo **silencia** su micrófono (envía ceros) mientras suena su altavoz y 400 ms después, para que Kimmi no se oiga a sí misma. Mientras tanto no hay barge-in por voz.
-
-Pruebas: `python tests/test_device_audio.py` (91 comprobaciones con un ESP32 falso, sin audio ni modelos) y `python tests/play_on_device.py [archivo.wav]` para oír un sonido en el dispositivo sin arrancar Kimmi (parar antes el engine: comparten puerto).
-
-### Web search y jobs (Fase B)
 The choice is saved (`.kimmi_cache/llm_state.json`) and restored on the next start.
 
 Only the conversation follows the switch: the spoken reply (`chat`), the tools call (`tools`) and
@@ -261,7 +239,26 @@ The desktop can start Mosquitto and subscribe to:
 - `kimmi/llm/state` (retained) — `{active, serving, online, models: {role: model}, claude_ready, claude_reason}`: tray Model menu and chat header
 - `kimmi/llm/set` (desktop → engine) — `{active: local|claude}`: switch the provider
 
+And the engine subscribes to:
+
+- `kimmi/wake` — `{source}` (not retained): starts listening as if it had heard the wake word (for example, the touch button on the ESP32 device). Retained messages are ignored, and the ones that arrive during a session are dropped.
+
 The engine publishes from [`mqtt_bus.py`](mqtt_bus.py). When the desktop closes: MQTT → engine → Mosquitto **only if** Kimmi spawned it (if the port was already taken, it doesn't kill it). Details in [`../desktop/README.md`](../desktop/README.md).
+
+### Voice on the ESP32 device
+
+With the ESP32 touch-screen device connected (a separate project of mine, not published yet), Kimmi's voice comes out of **its speaker** and the PC stays silent. If the device disconnects or turns off, Kimmi goes back to the PC speakers on her own, even in the middle of a conversation. The choice is made for every chunk of audio.
+
+- [`device_audio.py`](device_audio.py): a TCP server (port **8765**) the ESP32 connects to; the `DeviceSink`, which sends the audio at real-time pace (16 kHz, 16-bit, mono; Kokoro's 24 kHz voice is converted with `scipy.signal.resample_poly`); and the `RoutedSink`, which picks between the device and the local `AudioSink`. In `assistant.py`, only the line that creates `audio_sink` changes.
+- Protocol: frames of `type (1) + length (2, big endian) + data`. The device greets with `HELLO` (version + sample rate, which must be 16000); the PC sends `AUDIO`, `CLEAR` (barge-in: the device cuts off with a 16 ms fade) and `PING`. Both sides send a heartbeat every 2 s and drop the link after 6 s of silence.
+- Variables: `KIMMI_DEVICE_AUDIO=0` turns the server off; `KIMMI_DEVICE_AUDIO_PORT` changes the port.
+- The port needs an inbound firewall rule on the PC.
+- **Microphone**: while the device is connected, `mic_stream` (and the barge-in monitor's stream) reads from the ESP32's microphone (`RoutedMicStream`: the same `read()` / `get_read_available()` / `close()` as a PyAudio stream). If it disconnects, it goes back to the PC's, first dropping whatever piled up in its buffer. Since Kimmi reads the microphone from two threads, each reader has its own queue (`MicQueue`) and the link hands every chunk to all of them. If the audio stalls, `read()` returns silence at real-time pace, so the VAD and the timers keep working.
+- **Grace period**: if the device disconnects, the microphone waits up to 5 s for it to come back (hearing silence at real-time pace) before switching to the PC's; if it comes back in time, there's no jump. Every disconnection logs its reason and how long the connection lasted (`ESP32 disconnected after 12 s: ...`). Sends wait up to 3 s for the device before giving up on it.
+- The device says in its greeting whether it has a microphone (a capabilities byte): with older firmware without one, the PC's is still used.
+- The device **mutes** its microphone (sends zeros) while its speaker plays and for 400 ms after, so Kimmi doesn't hear herself. There's no voice barge-in during that time.
+
+Tests: `python tests/test_device_audio.py` (91 checks against a fake ESP32, no audio or models needed) and `python tests/play_on_device.py [file.wav]` to hear a sound on the device without starting Kimmi (stop the engine first: they share the port).
 
 ### Web search and jobs (Phase B)
 
