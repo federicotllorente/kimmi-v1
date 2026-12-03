@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 
 import llm
 from llm import ChatResult, ToolCall
+from llm.config import model_for
 
 from tools.followup import rewrite_followup
 from tools.registry import MEMORY_BLOCK_HEADER
@@ -22,7 +23,6 @@ ALWAYS_FORCED_TOOLS = frozenset({"exec_python_repl"})
 
 def tool_call_messages(
     messages: List[Dict[str, Any]],
-    model: str,
     num_ctx: int,
 ) -> List[Dict[str, Any]]:
     """System prompt + ONE self-contained user request for the tools call.
@@ -41,7 +41,8 @@ def tool_call_messages(
     text, sep, memories = str(last_msg.get("content") or "").partition(
         f"\n\n{MEMORY_BLOCK_HEADER}"
     )
-    request = rewrite_followup(earlier, text, model, num_ctx)
+    # The rewrite is its own role (local by default), not the tools model
+    request = rewrite_followup(earlier, text, model_for("followup"), num_ctx)
     if request != text:
         print(f"  [Follow-up]: {text!r} -> {request!r}")
 
@@ -102,7 +103,7 @@ def request_tool_call(
     num_ctx: int,
 ) -> ChatResult:
     """The whole tools call: rewrite the request, then force or let the model choose."""
-    tool_messages = tool_call_messages(messages, model, num_ctx)
+    tool_messages = tool_call_messages(messages, num_ctx)
     function = forced_tool(tools)
     if function is not None:
         return forced_tool_call(tool_messages, function, model, num_ctx)

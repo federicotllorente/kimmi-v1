@@ -1,9 +1,9 @@
-"""Inspecciona, inicia, reinicia y depura contenedores Docker / Compose.
+"""Inspect, start, restart and debug Docker / Compose containers.
 
-Acciones: list, inspect, start, restart, logs, stats, top,
+Actions: list, inspect, start, restart, logs, stats, top,
 compose_ps, compose_logs, compose_up, compose_down, compose_restart.
-Sin exec/rm/run ni compose down -v.
-Requiere: Docker CLI en PATH. Compose files solo bajo allowed_root.
+No exec/rm/run nor compose down -v.
+Requires: Docker CLI on PATH. Compose files only under allowed_root.
 """
 from __future__ import annotations
 

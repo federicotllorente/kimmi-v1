@@ -1,4 +1,4 @@
-"""Compat wrapper: búsqueda literal → search_codebase(mode='text')."""
+"""Compat wrapper: literal search → search_codebase(mode='text')."""
 from tools.search_codebase import search_codebase
 
 

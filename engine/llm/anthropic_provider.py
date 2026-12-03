@@ -49,6 +49,10 @@ class LLMUnavailableError(RuntimeError):
     """The provider cannot be used (no SDK, no credentials)."""
 
 
+class LLMRefusalError(RuntimeError):
+    """The model declined the request and produced no text."""
+
+
 @contextlib.contextmanager
 def _credentials_check():
     """The SDK only notices missing credentials at request time, as a TypeError."""
@@ -346,11 +350,16 @@ class AnthropicProvider:
         params = self._params(messages, model, None, None, max_tokens)
         # Leaving the with block (end, or the caller stopping early on a
         # barge-in) closes the HTTP stream.
+        spoke = False
         with _credentials_check(), self._messages_api(params).stream(**params) as stream:
             for text in stream.text_stream:
                 if text:
+                    spoke = True
                     yield text
-            self._log_stop(model, stream.get_final_message())
+            final = stream.get_final_message()
+        self._log_stop(model, final)
+        if not spoke and _get(final, "stop_reason") == "refusal":
+            raise LLMRefusalError(f"{model} declined the request")
 
     def warmup(self, model: str, num_ctx: Optional[int] = None) -> None:
         """No model to load: check the key and the model id (free, no tokens)."""

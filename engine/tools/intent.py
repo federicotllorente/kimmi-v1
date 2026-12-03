@@ -1,4 +1,4 @@
-"""Router de intención: clasifica el pedido del usuario antes de exponer tools."""
+"""Intent router: classifies the user's request before exposing tools."""
 from __future__ import annotations
 
 import json
@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Set
 import llm
 from locale_config import LOCALES, current_locale
 
-# Intents válidos y tools asociadas (subconjunto del schema completo).
+# Valid intents and their tools (a subset of the full schema).
 INTENT_TOOL_MAP: Dict[str, List[str]] = {
     "chat": [],
     "clarify": [],
@@ -149,7 +149,7 @@ class IntentResult:
 
 
 def parse_intent_json(raw: str) -> IntentResult:
-    """Parsea la respuesta del clasificador; ante fallo → clarify."""
+    """Parse the classifier's reply; on failure → clarify."""
     text = (raw or "").strip()
     if not text:
         return IntentResult("clarify", 0.0, "empty classifier response")
@@ -187,12 +187,12 @@ def classify_intent(
     model: str,
     recent_context: Optional[List[Dict[str, Any]]] = None,
 ) -> IntentResult:
-    """Clasifica intención con Ollama (sin tools)."""
+    """Classify the intent with the LLM (no tools)."""
     messages: List[Dict[str, Any]] = [
         {"role": "system", "content": _CLASSIFY_SYSTEM},
     ]
     if recent_context:
-        # Últimos turnos user/assistant como pista (sin system duplicado).
+        # Last user/assistant turns as a hint (no duplicated system message).
         for msg in recent_context[-4:]:
             role = msg.get("role")
             content = str(msg.get("content") or "").strip()
@@ -219,7 +219,7 @@ def tool_names_for_intent(intent: str) -> List[str]:
 
 
 def tool_needs_confirmation(fn_name: str, fn_args: Optional[Dict[str, Any]] = None) -> bool:
-    """True si la tool tiene efecto lateral y debe confirmarse por voz."""
+    """True if the tool has side effects and must be confirmed by voice."""
     args = fn_args or {}
     if fn_name in ALWAYS_CONFIRM_TOOLS:
         return True
@@ -233,7 +233,7 @@ def tool_needs_confirmation(fn_name: str, fn_args: Optional[Dict[str, Any]] = No
 
 
 def confirmation_prompt(fn_name: str, fn_args: Optional[Dict[str, Any]] = None) -> str:
-    """Frase corta para pedir confirmación por TTS."""
+    """Short sentence asking for confirmation over TTS."""
     args = fn_args or {}
     templates = current_locale().confirm
 
@@ -265,7 +265,7 @@ def confirmation_prompt(fn_name: str, fn_args: Optional[Dict[str, Any]] = None) 
 
 
 def parse_yes_no(transcript: str) -> Optional[bool]:
-    """True=sí, False=no, None=indeterminado."""
+    """True=yes, False=no, None=undetermined."""
     text = (transcript or "").strip().lower()
     if not text:
         return None
@@ -277,7 +277,7 @@ def parse_yes_no(transcript: str) -> Optional[bool]:
     if no and not yes:
         return False
     if yes and no:
-        # "sí no" raro → indeterminado
+        # odd "yes no" → undetermined
         return None
     return None
 
@@ -294,7 +294,7 @@ _PROVIDER_FOLLOWUP_RE = re.compile(
 
 
 def history_expects_tool_followup(history: List[Dict[str, Any]]) -> bool:
-    """True si el último mensaje de Kimmi espera provider / confirmación de tool."""
+    """True if Kimmi's last message is waiting for a provider / tool confirmation."""
     for msg in reversed(history or []):
         if msg.get("role") != "assistant":
             continue
@@ -339,7 +339,7 @@ def looks_like_small_talk(
 
 
 def last_assistant_offered_memory(history: Optional[List[Dict[str, Any]]]) -> bool:
-    """True si el último mensaje del asistente ofreció guardar algo en memoria."""
+    """True if the assistant's last message offered to save something to memory."""
     if not history:
         return False
     for msg in reversed(history):
@@ -351,7 +351,7 @@ def last_assistant_offered_memory(history: Optional[List[Dict[str, Any]]]) -> bo
 
 
 def previous_user_fact(history: Optional[List[Dict[str, Any]]]) -> str:
-    """Último texto del usuario antes del offer (candidato a recuerdo)."""
+    """The user's last text before the offer (memory candidate)."""
     if not history:
         return ""
     # history: ... user(fact), assistant(offer)  OR includes older turns

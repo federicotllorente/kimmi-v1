@@ -1,8 +1,8 @@
-"""Enfoca una ventana de una app allowlisted que ya esté abierta.
+"""Focus a window of an allowlisted app that is already open.
 
 Windows: ctypes EnumWindows / SetForegroundWindow.
-macOS/Linux: mensaje de no implementado (preparado para ampliar).
-Requiere: stdlib.
+macOS/Linux: "not implemented" message (ready to be extended).
+Requires: stdlib.
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from tools.app_allowlist import AppEntry, get_app, list_allowed_app_ids
 
 
 def focus_window(app_id: str = "", title_substring: str = "") -> str:
-    """Enfoca la primera ventana que coincida con app_id y/o title_substring."""
+    """Focus the first window matching app_id and/or title_substring."""
     app_id = (app_id or "").strip().lower()
     title_substring = (title_substring or "").strip()
 
@@ -111,11 +111,11 @@ def _focus_windows(app: Optional[AppEntry], title_substring: str) -> str:
             allowed_procs = {p.lower() for p in app.process_names}
             title_ok = any(h.lower() in title.lower() for h in app.title_hints)
             proc_ok = proc.lower() in allowed_procs if proc else False
-            # Si hay title_substring ya filtramos arriba; aún exigimos app allowlist.
+            # If there is a title_substring we already filtered above; still require an allowlisted app.
             if not (proc_ok or title_ok):
                 return True
         else:
-            # Sin app_id: solo title_substring, pero debe mapear a alguna app allowlist.
+            # No app_id: title_substring only, but it must map to some allowlisted app.
             from tools.app_allowlist import APP_CATALOG
 
             allowed = False

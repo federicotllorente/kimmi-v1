@@ -1,8 +1,8 @@
-"""Búsqueda unificada en el codebase: text, regex, semantic, files_only.
+"""Unified codebase search: text, regex, semantic, files_only.
 
-Requiere: ripgrep (`rg`) en PATH para mode=regex (con fallback).
-Para semantic: Ollama + modelo embeddings (ej. nomic-embed-text).
-Caché semántica en {allowed_root}/.kimmi_cache/embeddings.json.
+Requires: ripgrep (`rg`) on PATH for mode=regex (with a fallback).
+For semantic: Ollama + an embeddings model (e.g. nomic-embed-text).
+Semantic cache in {allowed_root}/.kimmi_cache/embeddings.json.
 """
 from __future__ import annotations
 
@@ -413,7 +413,7 @@ def _load_embed_cache(allowed_root: str) -> Dict[str, List[float]]:
 
 
 def _save_embed_cache(allowed_root: str, cache: Dict[str, List[float]]) -> None:
-    # Limitar tamaño del cache (últimas 500 entradas)
+    # Cap the cache size (last 500 entries)
     if len(cache) > 500:
         keys = list(cache.keys())[-500:]
         cache = {k: cache[k] for k in keys}

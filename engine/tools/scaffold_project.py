@@ -1,7 +1,7 @@
-"""Crea estructuras mínimas de proyecto.
+"""Create minimal project structures.
 
-Plantillas: nextjs, micropython, nodejs, python, fastapi, esp32.
-Solo escribe dentro de allowed_root. Sin git. open_in: cursor|vscode.
+Templates: nextjs, micropython, nodejs, python, fastapi, esp32.
+Only writes inside allowed_root. No git. open_in: cursor|vscode.
 """
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ def scaffold_project(
     parent_path: str = ".",
     open_in: str = "",
 ) -> str:
-    """Crea un proyecto desde plantilla embebida bajo el sandbox."""
+    """Create a project from an embedded template under the sandbox."""
     template = (template or "").strip().lower()
     name = (name or "").strip()
     open_in = (open_in or "").strip().lower()

@@ -1,8 +1,8 @@
-"""Lanza aplicaciones de la allowlist (VS Code, Cursor, navegador, terminal).
+"""Launch allowlisted applications (VS Code, Cursor, browser, terminal).
 
-Requiere: stdlib. Rutas opcionales vía KIMMI_VSCODE_PATH, KIMMI_CURSOR_PATH,
+Requires: stdlib. Optional paths via KIMMI_VSCODE_PATH, KIMMI_CURSOR_PATH,
 KIMMI_BROWSER_PATH, KIMMI_TERMINAL_PATH.
-Aliases de workspace y perfiles: ver tools.app_allowlist.
+Workspace aliases and profiles: see tools.app_allowlist.
 """
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ def launch_app(
     focus_after: bool = True,
     profile: str = "default",
 ) -> str:
-    """Abre una app permitida. `path` es proyecto/URL/alias según la app."""
+    """Open an allowed app. `path` is a project/URL/alias depending on the app."""
     app = get_app(app_id)
     if app is None:
         allowed = ", ".join(list_allowed_app_ids())

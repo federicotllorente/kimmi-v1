@@ -55,6 +55,7 @@ def claude_chat(prompt: str, max_tokens: int = 1200) -> str:
             [{"role": "user", "content": prompt}],
             model=llm.config.CLAUDE_MODEL,
             max_tokens=max_tokens,
+            fallback_to_local=False,
         )
         return resp.content.strip()
     except Exception as exc:  # noqa: BLE001

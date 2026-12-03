@@ -1,7 +1,7 @@
-"""Allowlist compartida de aplicaciones para launch_app / focus_window.
+"""Shared application allowlist for launch_app / focus_window.
 
-Windows-first; rutas sobrescribibles por variables de entorno.
-Requiere: nada extra (stdlib). En Windows, focus usa ctypes.
+Windows-first; paths can be overridden with environment variables.
+Requires: nothing extra (stdlib). On Windows, focus uses ctypes.
 """
 from __future__ import annotations
 
@@ -19,17 +19,17 @@ class AppEntry:
 
     id: str
     display_name: str
-    # Nombres de proceso (sin .exe) usados para enfocar ventanas.
+    # Process names (without .exe) used to focus windows.
     process_names: tuple
-    # Substrings de título típicos (fallback de focus).
+    # Typical title substrings (focus fallback).
     title_hints: tuple
-    # Si True, `path` puede ser una carpeta de proyecto.
+    # If True, `path` may be a project folder.
     accepts_path: bool = False
-    # Si True, `path` puede ser una URL http(s).
+    # If True, `path` may be an http(s) URL.
     accepts_url: bool = False
 
 
-# Catálogo fijo: solo estas apps pueden lanzarse o enfocarse.
+# Fixed catalog: only these apps can be launched or focused.
 APP_CATALOG: Dict[str, AppEntry] = {
     "vscode": AppEntry(
         id="vscode",
@@ -62,7 +62,7 @@ APP_CATALOG: Dict[str, AppEntry] = {
 }
 
 
-# Aliases de workspace: clave corta → ruta. Env KIMMI_WORKSPACE_<ALIAS> tiene prioridad.
+# Workspace aliases: short key → path. Env KIMMI_WORKSPACE_<ALIAS> takes priority.
 # Ejemplo: KIMMI_WORKSPACE_ASSISTANT=C:\Users\...\ai-assistant-test
 WORKSPACE_ALIASES: Dict[str, str] = {
     "assistant": os.path.realpath("."),
@@ -80,7 +80,7 @@ def get_app(app_id: str) -> Optional[AppEntry]:
 
 
 def resolve_workspace_alias(name: str) -> Optional[str]:
-    """Resuelve un alias de workspace a ruta absoluta, o None si no existe."""
+    """Resolve a workspace alias to an absolute path, or None if it doesn't exist."""
     if not name:
         return None
     key = name.strip().lower()
@@ -115,7 +115,7 @@ def _env_path(var_name: str) -> Optional[str]:
 
 
 def resolve_launch_command(app_id: str) -> Optional[List[str]]:
-    """Devuelve argv base para lanzar la app, o None si no se encuentra el ejecutable."""
+    """Return the base argv to launch the app, or None if the executable isn't found."""
     app = get_app(app_id)
     if app is None:
         return None

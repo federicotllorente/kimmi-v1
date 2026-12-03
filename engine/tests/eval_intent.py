@@ -94,7 +94,7 @@ LOOP_CASES = [
 
 
 def main() -> int:
-    args = parse_args(__doc__.splitlines()[0], "FAST_MODEL")
+    args = parse_args(__doc__.splitlines()[0], "router")
     print(f"model: {args.model}")
     board = Scoreboard()
 

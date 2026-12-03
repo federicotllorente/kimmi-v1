@@ -4,10 +4,11 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QAction, QActionGroup, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
+    QMenu,
     QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
@@ -91,6 +92,7 @@ class KimmiWindow(QMainWindow):
         self.mqtt.intent_received.connect(self.chat.add_intent)
         self.mqtt.tool_call_received.connect(self.chat.update_tool)
         self.mqtt.connection_changed.connect(self.chat.set_connected)
+        self.mqtt.llm_state_received.connect(self.chat.set_llm_state)
         self.bridge.status_updated.connect(self.chat.set_status)
         self._chat_placed = False
 
@@ -101,13 +103,50 @@ class KimmiWindow(QMainWindow):
         chat_action.triggered.connect(self.show_chat)
         quit_action = QAction("Quit Kimmi", self)
         quit_action.triggered.connect(self.close)
-        from PySide6.QtWidgets import QMenu
+
+        # Model submenu: switches the engine's provider over kimmi/llm/set.
+        # Disabled until the engine publishes kimmi/llm/state.
+        self.model_menu = QMenu("Model", self)
+        self.model_group = QActionGroup(self)
+        self.model_group.setExclusive(True)
+        self.model_actions: dict[str, QAction] = {}
+        for provider, label in (("local", "Local"), ("claude", "Claude")):
+            action = QAction(label, self, checkable=True)
+            action.setEnabled(False)
+            action.triggered.connect(lambda _checked, p=provider: self._set_provider(p))
+            self.model_group.addAction(action)
+            self.model_menu.addAction(action)
+            self.model_actions[provider] = action
+        self.mqtt.llm_state_received.connect(self._on_llm_state)
+        self.mqtt.connection_changed.connect(self._on_mqtt_connection)
 
         menu = QMenu(self)
         menu.addAction(chat_action)
+        menu.addMenu(self.model_menu)
+        menu.addSeparator()
         menu.addAction(quit_action)
         self.tray.setContextMenu(menu)
         self.tray.show()
+
+    def _set_provider(self, provider: str) -> None:
+        if not self.mqtt.set_llm_provider(provider):
+            self._on_notify("Kimmi", "MQTT is not connected: can't switch the model", "warning")
+
+    def _on_llm_state(self, state: dict) -> None:
+        active = str(state.get("active") or "")
+        models = state.get("models") or {}
+        for provider, action in self.model_actions.items():
+            action.setEnabled(provider == "local" or bool(state.get("claude_ready")))
+            action.setChecked(provider == active)
+        claude = self.model_actions["claude"]
+        claude.setToolTip("" if state.get("claude_ready") else str(state.get("claude_reason") or ""))
+        self.model_menu.setToolTip(str(models.get("chat") or ""))
+        self.tray.setToolTip(f"Kimmi · {models.get('chat') or active}")
+
+    def _on_mqtt_connection(self, connected: bool) -> None:
+        if not connected:
+            for action in self.model_actions.values():
+                action.setEnabled(False)
 
     def show_chat(self) -> None:
         if not self._chat_placed:
@@ -160,7 +199,7 @@ class KimmiWindow(QMainWindow):
         self.tray.showMessage(title or "Kimmi", body or "", icon, 8000)
 
     def closeEvent(self, event) -> None:  # noqa: N802
-        # Order: chat window → MQTT client → engine → mosquitto child → tray (§0.1 / Fase A plan).
+        # Order: chat window → MQTT client → engine → mosquitto child → tray (ROADMAP_2 §0.1).
         try:
             self.chat.close()
         except Exception:  # noqa: BLE001

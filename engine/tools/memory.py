@@ -1,7 +1,7 @@
-"""Memoria vectorial persistente de Kimmi (ChromaDB + embeddings Ollama).
+"""Kimmi's persistent vector memory (ChromaDB + Ollama embeddings).
 
-Guarda hechos en engine/memory/ y recupera los más relevantes por similitud.
-Requiere: chromadb, ollama, y el modelo nomic-embed-text (`ollama pull nomic-embed-text`).
+Stores facts in engine/memory/ and retrieves the most relevant ones by similarity.
+Requires: chromadb, ollama, and the nomic-embed-text model (`ollama pull nomic-embed-text`).
 """
 from __future__ import annotations
 
@@ -19,20 +19,20 @@ from locale_config import current_locale
 _ENGINE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_DB_PATH = os.path.join(_ENGINE_DIR, "memory")
 DEFAULT_EMBED_MODEL = "nomic-embed-text"
-# Distancia máxima (cosine en Chroma ≈ 1 - similitud). Hits peores se descartan.
+# Maximum distance (cosine in Chroma ≈ 1 - similarity). Worse hits are discarded.
 MAX_DISTANCE = 0.45
 # Soft-auto / dedup: below this cosine distance the candidate is treated as a duplicate.
 DEDUP_DISTANCE = 0.25
 MAX_FACT_CHARS = 800
 MAX_CONTEXT_CHARS = 1200
-# Mantener el modelo de embeddings cargado: sin esto usa el default de 5 min y
-# se descarga/recarga compitiendo con el LLM de chat.
+# Keep the embeddings model loaded: without this it uses the 5-minute default and
+# gets unloaded/reloaded, competing with the chat LLM.
 EMBED_KEEP_ALIVE = "24h"
-# Cache de resultados recientes (query normalizada -> contexto).
+# Cache of recent results (normalized query -> context).
 QUERY_CACHE_SIZE = 32
 
-# Un embedding por turno es caro. Saludos y muletillas nunca aportan contexto.
-# El patrón por idioma vive en el locale como rag_skip_re.
+# One embedding per turn is expensive. Greetings and filler words never add context.
+# The per-language pattern lives in the locale as rag_skip_re.
 _SKIP_QUERY_MIN_CHARS = 8
 
 VALID_SOURCES = frozenset({"explicit", "soft_auto"})
@@ -52,12 +52,12 @@ class KimmiMemory:
             name="kimmi_knowledge",
             metadata={"hnsw:space": "cosine"},
         )
-        # Contar en Chroma en cada turno es innecesario: solo cambia al escribir.
+        # Counting in Chroma on every turn is unnecessary: it only changes on writes.
         self._count_cache: Optional[int] = None
         self._query_cache: "OrderedDict[str, str]" = OrderedDict()
 
     def warmup(self) -> None:
-        """Cargar el modelo de embeddings antes del primer turno real."""
+        """Load the embeddings model before the first real turn."""
         self._get_embedding("warm")
 
     def _get_embedding(self, text: str) -> List[float]:
@@ -79,7 +79,7 @@ class KimmiMemory:
         category: str = "general",
         source: str = "explicit",
     ) -> str:
-        """Guarda un nuevo dato o preferencia en la memoria vectorial."""
+        """Save a new fact or preference to the vector memory."""
         fact = (text or "").strip()
         if not fact:
             return "No hay nada que recordar: el texto está vacío."
@@ -177,12 +177,12 @@ class KimmiMemory:
             self._query_cache.popitem(last=False)
 
     def search_memory(self, query: str, n_results: int = 3) -> str:
-        """Devuelve bullets con recuerdos relevantes, o cadena vacía."""
+        """Return bullets with relevant memories, or an empty string."""
         query = (query or "").strip()
         if not query:
             return ""
 
-        # Gate barato antes de pagar el embedding.
+        # Cheap gate before paying for the embedding.
         if len(query) < _SKIP_QUERY_MIN_CHARS:
             return ""
         if current_locale().rag_skip_re.match(query):
@@ -235,7 +235,7 @@ class KimmiMemory:
                     best_dist = dist
             scored.append((dist if dist is not None else 999.0, str(doc).strip()))
 
-        # Solo vecinos cercanos al mejor hit (evita relleno irrelevante).
+        # Only neighbors close to the best hit (avoids irrelevant filler).
         margin = 0.12
         for dist, doc in scored:
             if best_dist is not None and dist > best_dist + margin:
@@ -256,5 +256,5 @@ class KimmiMemory:
         return self._cached_count()
 
 
-# Instancia compartida por el proceso (tool + RAG del bucle).
+# Instance shared by the process (tool + the loop's RAG).
 memory_db = KimmiMemory()

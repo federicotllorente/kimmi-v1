@@ -5,7 +5,7 @@ from tools.sandbox import is_allowed_text_file, resolve_safe_path
 MAX_CONTENT_BYTES = 50 * 1024  # 50 KB
 
 def write_file(file_path: str, content: str, allowed_root: str) -> str:
-    """Escribe o crea un archivo de texto solo dentro del sandbox."""
+    """Write or create a text file, only inside the sandbox."""
     if content is None:
         return "El contenido no puede ser nulo."
 

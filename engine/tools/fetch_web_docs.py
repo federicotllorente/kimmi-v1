@@ -1,8 +1,8 @@
-"""Descarga y resume documentación oficial de librerías/APIs.
+"""Download and summarize official library/API documentation.
 
-Solo hosts allowlisted. mode: summary (Ollama) | extract (solo texto).
-Caché en {allowed_root}/.kimmi_cache/docs/ (TTL 24h).
-Requiere: stdlib + ollama (para summary).
+Allowlisted hosts only. mode: summary (LLM) | extract (text only).
+Cache in {allowed_root}/.kimmi_cache/docs/ (24h TTL).
+Requires: stdlib + the llm package (for summary).
 """
 from __future__ import annotations
 

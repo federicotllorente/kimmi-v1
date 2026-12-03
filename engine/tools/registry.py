@@ -35,14 +35,19 @@ def _env_flag(name: str, default: bool = False) -> bool:
 
 def build_tools(
     allowed_root: str,
-    llm_model: str,
     cursor_workspace: str,
     cursor_model: str,
     cursor_api_key: Optional[str] = None,
     enable_demo_jobs: Optional[bool] = None,
+    llm_model: Optional[str] = None,
 ) -> Tuple[List[dict], Dict[str, Callable[..., str]]]:
-    """Construye (tools_schema, available_tools) para Ollama function calling."""
+    """Build (tools_schema, available_tools) for function calling.
+
+    The docs summary and the find_object translation use the ``summarize`` and
+    ``translate`` roles (read per call), unless ``llm_model`` pins one model.
+    """
     from jobs import demo_long_job_worker, get_job_manager
+    from llm.config import model_for
 
     apps = ", ".join(list_allowed_app_ids())
     templates = ", ".join(TEMPLATES)
@@ -121,7 +126,7 @@ def build_tools(
             url=url,
             library=library,
             topic=topic,
-            llm_model=llm_model,
+            llm_model=llm_model or model_for("summarize"),
             mode=mode,
             allowed_root=allowed_root,
         )
@@ -220,7 +225,7 @@ def build_tools(
         )
 
     def _find_object(name: str, color: str = "") -> str:
-        return find_object(name, color=color, llm_model=llm_model)
+        return find_object(name, color=color, llm_model=llm_model or model_for("translate"))
 
     def _start_research(topic: str, provider: str = "") -> str:
         return start_research(
@@ -782,7 +787,7 @@ def build_tools(
 
 
 def tools_for_intent(intent: str, tools_schema: List[dict]) -> List[dict]:
-    """Filtra el schema completo al subset del intent clasificado."""
+    """Filter the full schema down to the classified intent's subset."""
     allowed = set(tool_names_for_intent(intent))
     if not allowed:
         return []
@@ -800,11 +805,11 @@ MEMORY_BLOCK_HEADER = "Relevant memories retrieved from your long-term memory"
 
 
 def format_memory_block(memory_context: str) -> str:
-    """Bloque de recuerdos que se adjunta al mensaje del usuario.
+    """Block of memories appended to the user's message.
 
-    Va en el turno del usuario y no en el system para que el prefijo
-    [system] + history quede byte-idéntico entre turnos y Ollama pueda
-    reutilizar el cache de KV en vez de re-prefillear todo el prompt.
+    It goes in the user turn, not in the system prompt, so that the
+    [system] + history prefix stays byte-identical across turns and Ollama
+    can reuse its KV cache instead of re-prefilling the whole prompt.
     """
     if not memory_context or not memory_context.strip():
         return ""

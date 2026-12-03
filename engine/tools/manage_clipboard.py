@@ -1,8 +1,8 @@
-"""Lee o escribe texto en el portapapeles del sistema.
+"""Read or write text on the system clipboard.
 
-Acciones: read | write | append | clear | history.
-Preferencia: pyperclip si está instalado; fallback Win32 vía ctypes.
-Requiere: opcionalmente `pip install pyperclip`.
+Actions: read | write | append | clear | history.
+Preference: pyperclip if installed; Win32 fallback via ctypes.
+Requires: optionally `pip install pyperclip`.
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ _ALLOWED = ("read", "write", "append", "clear", "history")
 
 
 def manage_clipboard(action: str, text: str = "") -> str:
-    """Gestiona el portapapeles (solo I/O; no inyecta teclas)."""
+    """Manage the clipboard (I/O only; it doesn't inject keystrokes)."""
     action = (action or "").strip().lower()
     if action not in _ALLOWED:
         return f"Acción no válida. Usa: {', '.join(_ALLOWED)}."

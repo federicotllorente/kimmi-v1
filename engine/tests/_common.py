@@ -24,18 +24,15 @@ for _stream in (sys.stdout, sys.stderr):
         reconfigure(encoding="utf-8", errors="replace")
 
 
-def engine_setting(name: str) -> str:
-    """Read a model setting such as FAST_MODEL from llm/config.py.
+def engine_model(role: str) -> str:
+    """The model llm/config.py gives a role ("router", "tools"...) right now.
 
     llm.config is a plain module (importing assistant.py would open the
     microphone and load Whisper and TTS).
     """
     from llm import config
 
-    value = getattr(config, name, None)
-    if not isinstance(value, str):
-        raise RuntimeError(f"{name} not found in llm/config.py")
-    return value
+    return config.model_for(role)
 
 
 def engine_number(name: str) -> int:
@@ -60,12 +57,12 @@ def disable_thinking() -> None:
     config.OLLAMA_THINK = False
 
 
-def parse_args(description: str, default_model_setting: str) -> argparse.Namespace:
+def parse_args(description: str, role: str) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument(
         "--model",
-        default=engine_setting(default_model_setting),
-        help=f"Model to test (default: {default_model_setting} from llm/config.py)",
+        default=engine_model(role),
+        help=f"Model to test (default: the {role!r} role in llm/config.py)",
     )
     parser.add_argument(
         "--think",

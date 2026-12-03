@@ -5,7 +5,7 @@ from tools.sandbox import resolve_safe_path
 
 
 def list_directory(path: str, allowed_root: str, recursive: bool = False) -> str:
-    """Lista archivos y carpetas dentro del sandbox."""
+    """List files and folders inside the sandbox."""
     safe_path, error = resolve_safe_path(path, allowed_root)
     if error:
         return error

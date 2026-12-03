@@ -115,7 +115,7 @@ CASES = [
 
 
 def main() -> int:
-    args = parse_args(__doc__.splitlines()[0], "LLM_MODEL")
+    args = parse_args(__doc__.splitlines()[0], "tools")
     num_ctx = engine_number("num_ctx")
     print(f"model: {args.model}  num_ctx: {num_ctx}")
 
