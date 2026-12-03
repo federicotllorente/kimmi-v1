@@ -226,9 +226,12 @@ Con el dispositivo táctil de [`touch-screen-esp32-test`](../../touch-screen-esp
 - Protocolo: tramas `tipo (1) + longitud (2, big endian) + datos`. El dispositivo saluda con `HELLO` (versión + frecuencia, que debe ser 16000); el PC envía `AUDIO`, `CLEAR` (barge-in: el dispositivo corta con un fundido de 16 ms) y `PING`; los dos lados mandan un latido cada 2 s y cortan a los 6 s de silencio.
 - Variables: `KIMMI_DEVICE_AUDIO=0` desactiva el servidor; `KIMMI_DEVICE_AUDIO_PORT` cambia el puerto.
 - Hace falta una regla de firewall de entrada para el puerto (ver el README del dispositivo).
-- El micrófono sigue siendo el del PC.
+- **Micrófono**: con el dispositivo conectado, `mic_stream` (y el flujo del monitor de barge-in) lee del micrófono del ESP32 (`RoutedMicStream`: mismos `read()` / `get_read_available()` / `close()` que un stream de PyAudio); si se desconecta, vuelve al del PC, descartando antes lo que se acumuló en su buffer. Como Kimmi lee el micrófono desde dos hilos, cada lector tiene su propia cola (`MicQueue`) y el enlace reparte cada trozo a todas. Si el audio se atasca, `read()` devuelve silencio al ritmo real, para que el VAD y los temporizadores sigan funcionando.
+- **Periodo de gracia**: si el dispositivo se desconecta, el micrófono espera hasta 5 s a que vuelva (oyendo silencio a ritmo real) antes de pasar al del PC; si vuelve a tiempo, no hay salto. Cada desconexión dice su razón y cuánto había durado la conexión (`ESP32 disconnected after 12 s: ...`). Los envíos esperan hasta 3 s al dispositivo antes de abandonarlo.
+- El dispositivo anuncia en el saludo si tiene micrófono (byte de capacidades): con un firmware antiguo sin él, se sigue usando el del PC.
+- El dispositivo **silencia** su micrófono (envía ceros) mientras suena su altavoz y 400 ms después, para que Kimmi no se oiga a sí misma. Mientras tanto no hay barge-in por voz.
 
-Pruebas: `python tests/test_device_audio.py` (51 comprobaciones con un ESP32 falso, sin audio ni modelos) y `python tests/play_on_device.py [archivo.wav]` para oír un sonido en el dispositivo sin arrancar Kimmi (parar antes el engine: comparten puerto).
+Pruebas: `python tests/test_device_audio.py` (91 comprobaciones con un ESP32 falso, sin audio ni modelos) y `python tests/play_on_device.py [archivo.wav]` para oír un sonido en el dispositivo sin arrancar Kimmi (parar antes el engine: comparten puerto).
 
 ### Web search y jobs (Fase B)
 The choice is saved (`.kimmi_cache/llm_state.json`) and restored on the next start.

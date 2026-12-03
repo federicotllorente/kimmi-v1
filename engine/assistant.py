@@ -29,7 +29,7 @@ from audio_out import (
     linear_resample,
 )
 from clip_cache import ClipCache, make_signature
-from device_audio import DeviceAudioLink, RoutedSink
+from device_audio import DeviceAudioLink, RoutedSink, routed_mic
 from locale_config import (
     LOCALES,
     Locale,
@@ -576,24 +576,30 @@ def _mic_chunk_is_user_speech(
 
 def _open_barge_in_stream():
     """Dedicated input stream for the barge-in monitor thread."""
-    return audio.open(
-        format=FORMAT,
-        channels=CHANNELS,
-        rate=RATE,
-        input=True,
-        frames_per_buffer=VAD_CHUNK,
+    return routed_mic(
+        audio.open(
+            format=FORMAT,
+            channels=CHANNELS,
+            rate=RATE,
+            input=True,
+            frames_per_buffer=VAD_CHUNK,
+        ),
+        _device_link,
     )
 
 
+# The ESP32 touch device: its speaker and microphone are used while it is
+# connected, the PC's otherwise (see device_audio.py)
+_device_link = DeviceAudioLink(port=DEVICE_AUDIO_PORT) if DEVICE_AUDIO_ENABLED else None
 _local_sink = AudioSink(
     sample_rate=DEFAULT_SAMPLE_RATE,
     on_first_audio=lambda: perf.mark("ttfa"),
 )
 # Same interface as AudioSink: plays on the ESP32 when it is connected, on the
-# PC speakers when not (see device_audio.py)
+# PC speakers when not
 audio_sink = RoutedSink(
     _local_sink,
-    DeviceAudioLink(port=DEVICE_AUDIO_PORT) if DEVICE_AUDIO_ENABLED else None,
+    _device_link,
     on_first_audio=lambda: perf.mark("ttfa"),
 )
 
@@ -2119,12 +2125,16 @@ def main():
         llm_config.set_active("local", persist=False)
         mqtt_bus.publish_notify("Kimmi", f"Claude unavailable ({reason}); using local", level="warning")
 
-    mic_stream = audio.open(
-        format=FORMAT,
-        channels=CHANNELS,
-        rate=RATE,
-        input=True,
-        frames_per_buffer=OWW_CHUNK,
+    # Same read() as a PyAudio stream, but from the ESP32's microphone while it is connected
+    mic_stream = routed_mic(
+        audio.open(
+            format=FORMAT,
+            channels=CHANNELS,
+            rate=RATE,
+            input=True,
+            frames_per_buffer=OWW_CHUNK,
+        ),
+        _device_link,
     )
 
     audio_sink.start()
