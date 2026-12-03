@@ -1,4 +1,4 @@
-"""Qt-facing MQTT subscriber for Kimmi desktop (pipeline state, notify, chat, tools)."""
+"""Qt-facing MQTT client for Kimmi desktop (pipeline state, notify, chat, tools, LLM)."""
 from __future__ import annotations
 
 import json
@@ -31,6 +31,8 @@ class MqttClient(QObject):
     chat_message_received = Signal(str, str, int)  # role, text, turn_id
     intent_received = Signal(dict)
     tool_call_received = Signal(dict)
+    # Active LLM provider and models (kimmi/llm/state, retained)
+    llm_state_received = Signal(dict)
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -101,6 +103,16 @@ class MqttClient(QObject):
         except Exception:  # noqa: BLE001
             pass
 
+    def set_llm_provider(self, provider: str) -> bool:
+        """Ask the engine to switch provider ("local" / "claude") via kimmi/llm/set."""
+        client = self._client
+        if client is None or not self._connected:
+            return False
+        payload = json.dumps({"active": provider})
+        with self._lock:
+            client.publish(f"{self.prefix}/llm/set", payload, qos=1, retain=False)
+        return True
+
     def _on_connect(self, client, userdata, flags, reason_code, properties=None) -> None:
         rc = int(getattr(reason_code, "value", reason_code))
         if rc != 0:
@@ -118,6 +130,7 @@ class MqttClient(QObject):
             (f"{self.prefix}/chat/message", 1),
             (f"{self.prefix}/chat/intent", 1),
             (f"{self.prefix}/tools/call", 1),
+            (f"{self.prefix}/llm/state", 1),
         ]
         for topic, qos in topics:
             client.subscribe(topic, qos=qos)
@@ -188,3 +201,6 @@ class MqttClient(QObject):
         elif topic.endswith("/tools/call"):
             if payload.get("call_id"):
                 self.tool_call_received.emit(dict(payload))
+        elif topic.endswith("/llm/state"):
+            if payload.get("active"):
+                self.llm_state_received.emit(dict(payload))

@@ -24,52 +24,45 @@ for _stream in (sys.stdout, sys.stderr):
         reconfigure(encoding="utf-8", errors="replace")
 
 
-def engine_setting(name: str) -> str:
-    """Read a string constant such as FAST_MODEL from assistant.py.
+def engine_model(role: str) -> str:
+    """The model llm/config.py gives a role ("router", "tools"...) right now.
 
-    Importing assistant.py would open the microphone and load Whisper and TTS,
-    so the value is read from the source instead.
+    llm.config is a plain module (importing assistant.py would open the
+    microphone and load Whisper and TTS).
     """
-    with open(os.path.join(ENGINE_DIR, "assistant.py"), encoding="utf-8") as f:
-        match = re.search(rf'^{name}\s*=\s*"([^"]+)"', f.read(), re.MULTILINE)
-    if not match:
-        raise RuntimeError(f"{name} not found in assistant.py")
-    return match.group(1)
+    from llm import config
+
+    return config.model_for(role)
 
 
 def engine_number(name: str) -> int:
-    """Read an int setting like "num_ctx" from LLM_CHAT_OPTIONS in assistant.py."""
-    with open(os.path.join(ENGINE_DIR, "assistant.py"), encoding="utf-8") as f:
-        match = re.search(rf'"{name}":\s*(\d+)', f.read())
-    if not match:
-        raise RuntimeError(f"{name} not found in assistant.py")
-    return int(match.group(1))
+    """Read an int setting like "num_ctx" from LLM_CHAT_OPTIONS in llm/config.py."""
+    from llm import config
+
+    value = config.LLM_CHAT_OPTIONS.get(name)
+    if not isinstance(value, int):
+        raise RuntimeError(f"{name} not found in LLM_CHAT_OPTIONS")
+    return value
 
 
 def disable_thinking() -> None:
-    """Make every ollama.chat call in this process pass think=False.
+    """Make every Ollama call in this process pass think=False.
 
     "Thinking" models (qwen3, ...) reason before answering by default, which
     adds seconds per call: too slow for voice. Models without that mode
     accept think=False and ignore it.
     """
-    import ollama
+    from llm import config
 
-    original_chat = ollama.chat
-
-    def chat_without_thinking(*args, **kwargs):
-        kwargs.setdefault("think", False)
-        return original_chat(*args, **kwargs)
-
-    ollama.chat = chat_without_thinking
+    config.OLLAMA_THINK = False
 
 
-def parse_args(description: str, default_model_setting: str) -> argparse.Namespace:
+def parse_args(description: str, role: str) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument(
         "--model",
-        default=engine_setting(default_model_setting),
-        help=f"Ollama model to test (default: {default_model_setting} from assistant.py)",
+        default=engine_model(role),
+        help=f"Model to test (default: the {role!r} role in llm/config.py)",
     )
     parser.add_argument(
         "--think",

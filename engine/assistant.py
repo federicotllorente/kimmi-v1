@@ -14,11 +14,13 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pyaudio
 import torch
-import ollama
 from openwakeword.model import Model
 from faster_whisper import WhisperModel
 
+import device
+import llm
 import perf
+from llm import config as llm_config
 from audio_out import (
     DEFAULT_SAMPLE_RATE,
     AudioSink,
@@ -33,6 +35,7 @@ from locale_config import (
     Locale,
     current_locale,
     match_language_switch,
+    match_llm_command,
     set_locale,
 )
 from partial_stt import PartialSttWorker
@@ -69,79 +72,79 @@ for _stream in (sys.stdout, sys.stderr):
     if reconfigure is not None:
         reconfigure(encoding="utf-8", errors="replace")
 
-# --- CONFIGURACIÓN DE PARÁMETROS ---
+# --- PARAMETERS ---
 FORMAT = pyaudio.paInt16
 CHANNELS = 1
 RATE = 16000
-# Silero VAD requiere tamaños de chunk específicos para 16kHz (512, 1024 o 1536 muestras)
-VAD_CHUNK = 512  # ~32 ms por chunk
-OWW_CHUNK = 1280  # ~80 ms por chunk para openWakeWord
+# Silero VAD needs specific chunk sizes at 16kHz (512, 1024 or 1536 samples)
+VAD_CHUNK = 512  # ~32 ms per chunk
+OWW_CHUNK = 1280  # ~80 ms per chunk for openWakeWord
 
 WAKE_WORD_THRESHOLD = 0.5
-# Tras TTS / fin de turno, ignorar wake word (eco del altavoz en el mic).
-# Solo aplica al detector de wake word, no a la escucha dentro de una sesión.
+# After TTS / end of turn, ignore the wake word (speaker echo in the mic).
+# Only applies to the wake word detector, not to listening within a session.
 WAKE_COOLDOWN_SEC = 1.25
-# Pausa corta antes de volver a grabar en una sesión activa (eco residual).
-# El barge-in ya cubre el caso de hablar encima, así que no hace falta más.
+# Short pause before recording again in an active session (residual echo).
+# Barge-in already covers talking over Kimmi, so nothing longer is needed.
 MIC_SETTLE_SEC = 0.25
-# Pre-roll mientras esperamos wake word (comando pegado: "Hey Kimmi, …").
+# Pre-roll while waiting for the wake word (attached command: "Hey Kimmi, …").
 WAKE_RING_BUFFER_SEC = 2.0
-# Ventana post-wake para decidir si el usuario sigue hablando (sin acuse TTS).
+# Post-wake window to decide whether the user keeps talking (no TTS ack).
 WAKE_FOLLOW_SPEECH_SEC = 0.5
-# Últimos N segundos del ring a inspeccionar con VAD.
+# Last N seconds of the ring buffer to inspect with the VAD.
 WAKE_TAIL_SPEECH_SEC = 0.7
-# Tras responder, seguir escuchando sin wake word hasta cierre o silencio.
+# After replying, keep listening without the wake word until a closing or silence.
 CONVERSATION_MODE = True
-# Segundos de silencio (sin voz) para cerrar la sesión en turnos de seguimiento.
+# Seconds of silence (no speech) that close the session on follow-up turns.
 CONVERSATION_FOLLOWUP_TIMEOUT_SEC = 8.0
-SILENCE_LIMIT_SEC = 1.0  # Un poco más de margen para no cortar a mitad de frase
-MAX_RECORD_SEC = 15.0  # Tiempo máximo de grabación de seguridad
-# Conservar un poco de audio antes de detectar voz (evita cortar la primera sílaba)
+SILENCE_LIMIT_SEC = 1.0  # A bit more margin so a sentence isn't cut in half
+MAX_RECORD_SEC = 15.0  # Maximum recording time, for safety
+# Keep a little audio from before speech is detected (avoids cutting the first syllable)
 VAD_PRE_ROLL_SEC = 0.3
 
-HISTORY_MAX_TURNS = 6  # pares user/assistant ≈ 12 mensajes
+HISTORY_MAX_TURNS = 6  # user/assistant pairs ≈ 12 messages
 MIN_TRANSCRIPT_CHARS = 3
 MAX_NO_SPEECH_PROB = 0.6
-# Rechazar segmentos muy inciertos (avg_logprob más negativo = peor)
+# Reject very uncertain segments (more negative avg_logprob = worse)
 MIN_AVG_LOGPROB = -1.0
 TOOL_RESULT_MAX_CHARS = 500
 
-# Sandbox: el asistente solo puede leer/escribir archivos dentro de este directorio
+# Sandbox: the assistant can only read/write files inside this directory
 ALLOWED_DATA_ROOT = os.path.realpath("./")
 
-# Cursor SDK (local one-shot). Requiere: pip install cursor-sdk y CURSOR_API_KEY en el entorno.
+# Cursor SDK (local one-shot). Requires: pip install cursor-sdk and CURSOR_API_KEY in the environment.
 CURSOR_WORKSPACE = os.path.realpath("./")
 CURSOR_MODEL = "composer-2.5"
 
-PIPER_EXE = "proj-env/Scripts/piper"
+PIPER_EXE = "proj-env/Scripts/piper" if device.IS_WINDOWS else "proj-env/bin/piper"
 
-# TTS: "kokoro" o "piper" — cambia esta variable para probar uno u otro.
-# La voz, la velocidad y el idioma salen del locale activo.
+# TTS: "kokoro" or "piper" — change this variable to try one or the other.
+# The voice, speed and language come from the active locale.
 TTS_ENGINE = "kokoro"
 KOKORO_MODEL = "kokoro/kokoro-v1_0.onnx"
 KOKORO_VOICES = "kokoro/voices-v1_0.bin"
-# Fade-in solo en el primer chunk del turno. El stream de salida nunca se
-# cierra, así que ya no hacen falta ni lead-in ni warmup del dispositivo.
+# Fade-in only on the turn's first chunk. The output stream is never
+# closed, so neither a lead-in nor a device warmup is needed anymore.
 KOKORO_FADE_IN_MS = 50
 
-# Earcon: tono corto en cuanto el VAD corta la frase, para confirmar "te
-# escuché" a los ~0 ms. No pasa por TTS, así que no tiene idioma ni coste.
+# Earcon: a short tone as soon as the VAD cuts the sentence, to confirm "I
+# heard you" at ~0 ms. It doesn't go through TTS, so it has no language or cost.
 EARCON_ENABLED = False
 EARCON_FREQ_HZ = 880.0
 EARCON_MS = 90
 EARCON_GAIN = 0.12
 
-# Barge-in: escuchar al usuario mientras Kimmi habla.
-# Si interrumpe: corta el TTS con fade-out corto y captura su frase.
+# Barge-in: listen to the user while Kimmi speaks.
+# If they interrupt: cut the TTS with a short fade-out and capture their sentence.
 BARGE_IN_ENABLED = True
-BARGE_IN_GRACE_MS = 400  # no detectar al inicio (eco / arranque del altavoz)
-BARGE_IN_MIN_SPEECH_MS = 400  # voz sostenida para confirmar interrupción
-BARGE_IN_VAD_THRESHOLD = 0.72  # más alto que el VAD de captura (eco del TTS)
+BARGE_IN_GRACE_MS = 400  # don't detect at the start (echo / speaker start-up)
+BARGE_IN_MIN_SPEECH_MS = 400  # sustained speech to confirm an interruption
+BARGE_IN_VAD_THRESHOLD = 0.72  # higher than the capture VAD (TTS echo)
 BARGE_IN_MIN_RMS = 0.025
-BARGE_IN_FADE_OUT_MS = 180  # corta el audio con fade, no de golpe
-BARGE_IN_CAPTURE_SILENCE_SEC = 0.85  # fin de la frase del usuario tras cortar TTS
+BARGE_IN_FADE_OUT_MS = 180  # cut the audio with a fade, not abruptly
+BARGE_IN_CAPTURE_SILENCE_SEC = 0.85  # end of the user's sentence after cutting the TTS
 
-# Nombre del usuario para el acuse del wake word.
+# User's name for the wake word acknowledgement.
 USER_NAME = "Fede"
 
 def _env_flag(name: str, default: bool = False) -> bool:
@@ -152,8 +155,8 @@ def _env_flag(name: str, default: bool = False) -> bool:
 
 
 # Feature flags
-ENABLE_INTENT_ROUTER = True  # Clasificar intent antes de responder (añade latencia)
-ENABLE_TOOLS = True  # Function calling / acciones locales (web_search, jobs, …)
+ENABLE_INTENT_ROUTER = True  # Classify the intent before replying (adds latency)
+ENABLE_TOOLS = True  # Function calling / local actions (web_search, jobs, …)
 ENABLE_DEMO_JOBS = True  # run_demo_long_job for Phase B validation
 # Rolling Whisper (tiny) while the user speaks. Final medium STT is unchanged.
 ENABLE_PARTIAL_STT = _env_flag("KIMMI_PARTIAL_STT", False)
@@ -165,30 +168,17 @@ PARTIAL_STT_MIN_AUDIO_SEC = 0.8
 DEVICE_AUDIO_ENABLED = _env_flag("KIMMI_DEVICE_AUDIO", True)
 DEVICE_AUDIO_PORT = int(os.environ.get("KIMMI_DEVICE_AUDIO_PORT") or 8765)
 
-# Relleno hablado cuando el turno se va de tiempo. El umbral se mide desde el
-# corte del VAD, no desde el LLM: hoy un turno normal empieza a sonar entre 830
-# y 1100 ms, así que a 1200 ms el relleno solo aparece cuando algo va lento.
-# Las frases están en el locale.
+# Spoken filler when the turn runs late. The threshold is measured from the
+# VAD cut, not from the LLM: a normal turn starts playing between 830
+# and 1100 ms today, so at 1200 ms the filler only appears when something is slow.
+# The phrases are in the locale.
 FILLER_ENABLED = True
 FILLER_AFTER_MS = 1200
 
-# One model for everything (intent, chat, tools). On an 8 GB GPU the 14B did not
-# fit (38% ran on CPU, ~40 s per tools turn) and loading it evicted the 3B.
-# The 7B (4.8 GB) runs 100% on the GPU and calls tools reliably.
-# Two names kept so each role can be changed independently later.
-FAST_MODEL = "qwen2.5:7b"
-LLM_MODEL = "qwen2.5:7b"
-
-# num_ctx explícito evita que Ollama redecida el contexto en cada request.
-# num_predict acota la respuesta: es voz, no un ensayo.
-# 4096 = Ollama's default, used by every call that sets no num_ctx (intent,
-# soft memory, docs, research). A different value would force a model reload.
-LLM_CHAT_OPTIONS = {
-    "num_ctx": 4096,
-    "num_predict": 96,
-    "temperature": 0.6,
-    "top_k": 20,
-}
+# Models per role, the active provider and generation options live in
+# llm/config.py. Roles are read per call: the provider can switch mid-session.
+model_for = llm_config.model_for
+LLM_CHAT_OPTIONS = llm_config.LLM_CHAT_OPTIONS
 
 # STT: measured with tests/eval_stt.py (16 Kokoro phrases, ES + EN):
 #   medium: WER 9.5%,  215 ms, 1747 MB VRAM
@@ -198,16 +188,17 @@ LLM_CHAT_OPTIONS = {
 # WHISPER_MODEL_SIZE = "tiny"
 # WHISPER_MODEL_SIZE = "medium"
 WHISPER_MODEL_SIZE = "small"
-# beam 1: con temperature 0.0 el beam search apenas cambia el resultado y
-# cuesta bastante latencia. best_of solo aplica con muestreo, así que va a 1.
+# beam 1: with temperature 0.0, beam search barely changes the result and
+# costs a lot of latency. best_of only applies with sampling, so it's 1.
+
 WHISPER_BEAM_SIZE = 1
-# Only used when STT with the active locale already failed (tanda 4 fallback).
+# Only used when STT with the active locale already failed (batch 4 fallback).
 # Bypasses auto-detect hysteresis: the turn was already going to fail.
 LANG_DETECT_MIN_PROB = 0.75
 
-# Tanda 5: conservative auto language detection on the happy path.
+# Batch 5: conservative auto language detection on the happy path.
 # A separate tiny Whisper runs detect_language in ~15 ms; medium would cost ~2 s
-# (full 30 s encoder pass) and would erase the latency work from tanda 1.
+# (full 30 s encoder pass) and would erase the latency work from batch 1.
 LANG_AUTO_DETECT_ENABLED = True
 LANG_DETECT_MODEL_SIZE = "tiny"
 LANG_AUTO_MIN_PROB = 0.80
@@ -235,7 +226,7 @@ def stt_initial_prompt(loc: Locale) -> str:
     return cached
 
 
-# --- TTS (carga solo el motor elegido) ---
+# --- TTS (loads only the chosen engine) ---
 TTS_ENGINE = TTS_ENGINE.strip().lower()
 if TTS_ENGINE not in ("kokoro", "piper"):
     raise ValueError(f"Invalid TTS_ENGINE: {TTS_ENGINE!r}. Use 'kokoro' or 'piper'.")
@@ -252,6 +243,11 @@ def _load_kokoro():
     from kokoro_onnx import Kokoro
 
     print(f"Loading Kokoro TTS ({current_locale().tts_voice})...")
+    if not (os.path.isfile(KOKORO_MODEL) and os.path.isfile(KOKORO_VOICES)):
+        raise FileNotFoundError(
+            f"Kokoro model files missing: {KOKORO_MODEL} and {KOKORO_VOICES} "
+            "(see 'Modelos de voz Kokoro' in engine/README.md)."
+        )
     try:
         import onnxruntime as ort
 
@@ -261,12 +257,12 @@ def _load_kokoro():
         session = ort.InferenceSession(
             KOKORO_MODEL,
             sess_options=options,
-            providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
+            providers=device.tts_providers(),
         )
         engine = Kokoro.from_session(session, KOKORO_VOICES)
         providers = session.get_providers()
         print(f"  Kokoro providers: {providers}")
-        if "CUDAExecutionProvider" not in providers:
+        if providers == ["CPUExecutionProvider"] and device.cuda_available():
             print("  Kokoro running on CPU: synthesis will be ~4x slower.")
         return engine
     except Exception as exc:  # noqa: BLE001
@@ -284,7 +280,6 @@ else:
 jobs_mod.job_manager = JobManager(ALLOWED_DATA_ROOT)
 tools_schema, available_tools = build_tools(
     allowed_root=ALLOWED_DATA_ROOT,
-    llm_model=LLM_MODEL,
     cursor_workspace=CURSOR_WORKSPACE,
     cursor_model=CURSOR_MODEL,
     cursor_api_key=os.environ.get("CURSOR_API_KEY"),
@@ -294,14 +289,43 @@ tools_schema, available_tools = build_tools(
 # --- INICIALIZACIÓN DE COMPONENTES ---
 print("Loading wake word model...")
 # English phonetics, so these work in both languages; nothing to retrain.
+WAKEWORD_MODELS = [
+    "oww/kee_me.onnx",       # "Kimmi"
+    "oww/ghee_me.onnx",       # "Kimmi" (closer to the Spanish pronunciation)
+    "oww/hey_kee_me.onnx",   # "Hey Kimmi"
+    "oww/okay_kee_me.onnx",  # "OK Kimmi"
+    "oww/eigh_ghee_me.onnx", # "Ey Kimmi" (closer to the Spanish pronunciation)
+]
+# A checkout can lack a model (e.g. one that was never committed): load the rest
+# instead of failing at boot, and say which one is missing.
+_wakeword_present = [p for p in WAKEWORD_MODELS if os.path.isfile(p)]
+for _missing in sorted(set(WAKEWORD_MODELS) - set(_wakeword_present)):
+    print(f"  [Wake]: {_missing} not found; skipping it.")
+if not _wakeword_present:
+    raise FileNotFoundError("No wake word models found in oww/.")
+
+
+def _ensure_oww_feature_models() -> None:
+    """Download openWakeWord's shared feature models once per venv.
+
+    The pip package ships without melspectrogram/embedding models; every new
+    venv (a second machine, a rebuilt env) needs them before Model() loads.
+    """
+    import openwakeword
+    from openwakeword.utils import download_file
+
+    target = os.path.join(os.path.dirname(openwakeword.__file__), "resources", "models")
+    os.makedirs(target, exist_ok=True)
+    for feature in openwakeword.FEATURE_MODELS.values():
+        url = feature["download_url"].replace(".tflite", ".onnx")
+        if not os.path.isfile(os.path.join(target, url.rsplit("/", 1)[-1])):
+            print(f"  [Wake]: downloading {url.rsplit('/', 1)[-1]} (first run in this venv)...")
+            download_file(url, target)
+
+
+_ensure_oww_feature_models()
 oww_model = Model(
-    wakeword_models=[
-        "oww/kee_me.onnx",       # "Kimmi"
-        "oww/ghee_me.onnx",       # "Kimmi" (closer to the Spanish pronunciation)
-        "oww/hey_kee_me.onnx",   # "Hey Kimmi"
-        "oww/okay_kee_me.onnx",  # "OK Kimmi"
-        "oww/eigh_ghee_me.onnx", # "Ey Kimmi" (closer to the Spanish pronunciation)
-    ],
+    wakeword_models=_wakeword_present,
     inference_framework="onnx",
 )
 
@@ -322,17 +346,21 @@ barge_vad_model, _ = torch.hub.load(
 )
 
 print("Loading Faster-Whisper (STT)...")
-print(f"  Whisper model: {WHISPER_MODEL_SIZE} (beam={WHISPER_BEAM_SIZE})")
+STT_DEVICE, STT_COMPUTE_TYPE = device.stt_device()
+print(
+    f"  Whisper model: {WHISPER_MODEL_SIZE} (beam={WHISPER_BEAM_SIZE}, "
+    f"{STT_DEVICE}/{STT_COMPUTE_TYPE})"
+)
 whisper_model = WhisperModel(
     WHISPER_MODEL_SIZE,
-    device="cuda",
-    compute_type="float16",
+    device=STT_DEVICE,
+    compute_type=STT_COMPUTE_TYPE,
 )
 print(f"Loading Whisper language detector ({LANG_DETECT_MODEL_SIZE})...")
 lang_detect_model = WhisperModel(
     LANG_DETECT_MODEL_SIZE,
-    device="cuda",
-    compute_type="float16",
+    device=STT_DEVICE,
+    compute_type=STT_COMPUTE_TYPE,
 )
 # Shared with PartialSttWorker so rolling STT never races detect_language.
 _partial_stt_lock = threading.Lock()
@@ -340,7 +368,7 @@ _last_partial_stt_stats: Optional[Dict[str, float]] = None
 
 audio = pyaudio.PyAudio()
 
-# Timestamp monotonic hasta el cual se ignoran wake words (anti-eco TTS).
+# Monotonic timestamp until which wake words are ignored (TTS anti-echo).
 _wake_ignore_until = 0.0
 
 _system_prompt_cache: Dict[str, str] = {}
@@ -360,7 +388,7 @@ def system_prompt(loc: Locale) -> str:
 
 
 def suppress_wake_word(seconds: float = WAKE_COOLDOWN_SEC) -> None:
-    """Bloquea detección de wake word durante N segundos."""
+    """Block wake word detection for N seconds."""
     global _wake_ignore_until
     _wake_ignore_until = max(_wake_ignore_until, time.monotonic() + seconds)
 
@@ -370,7 +398,7 @@ def wake_word_suppressed() -> bool:
 
 
 def flush_mic_stream(stream, max_chunks: int = 25) -> None:
-    """Vacía audio encolado en el mic (eco residual del TTS)."""
+    """Drain audio queued in the mic (residual TTS echo)."""
     for _ in range(max_chunks):
         try:
             available = stream.get_read_available()
@@ -393,14 +421,14 @@ def reset_wake_word_model() -> None:
 
 
 def _iter_vad_chunks(audio_bytes: bytes):
-    """Parte PCM int16 mono en chunks del tamaño que espera Silero VAD."""
+    """Split mono int16 PCM into chunks of the size Silero VAD expects."""
     step = VAD_CHUNK * 2  # int16 → 2 bytes/muestra
     for i in range(0, len(audio_bytes) - step + 1, step):
         yield audio_bytes[i : i + step]
 
 
 def _vad_has_speech(audio_bytes: bytes, threshold: float = 0.5) -> bool:
-    """True si algún chunk del audio supera el umbral VAD."""
+    """True if any chunk of the audio exceeds the VAD threshold."""
     if not audio_bytes or len(audio_bytes) < VAD_CHUNK * 2:
         return False
     vad_model.reset_states()
@@ -427,14 +455,15 @@ def speech_continues_after_wake(
     seed_bytes: bytes,
     stream,
 ) -> Tuple[bool, bytes]:
-    """Decide si hay comando pegado tras la wake word.
+    """Decide whether a command is attached after the wake word.
 
-    1) VAD sobre los últimos WAKE_TAIL_SPEECH_SEC del ring.
-    2) Siempre lee WAKE_FOLLOW_SPEECH_SEC del mic (bytes acumulados).
-    3) continues si hay habla en el peek (fiable) o, si el peek es silencio,
-       no usamos el tail solo (la wake word vive ahí y daría falsos positivos).
+    1) VAD over the last WAKE_TAIL_SPEECH_SEC of the ring buffer.
+    2) Always reads WAKE_FOLLOW_SPEECH_SEC from the mic (accumulated bytes).
+    3) continues if there is speech in the peek (reliable); if the peek is
+       silence, the tail alone is not used (the wake word lives there and
+       would give false positives).
 
-    Devuelve (continues, peeked_bytes).
+    Returns (continues, peeked_bytes).
     """
     tail = _audio_tail(seed_bytes, WAKE_TAIL_SPEECH_SEC)
     tail_speech = _vad_has_speech(tail, threshold=0.5)
@@ -453,11 +482,11 @@ def speech_continues_after_wake(
             peek_speech = True
 
     peeked = b"".join(peeked_parts)
-    # Peek decide el acuse. El tail se registra para diagnóstico.
+    # The peek decides the ack. The tail is logged for diagnostics.
     if peek_speech:
         continues = True
     elif tail_speech:
-        # Habla en el buffer pero silencio justo después del trigger → solo wake.
+        # Speech in the buffer but silence right after the trigger → wake only.
         print("  [Wake]: speech in buffer, silence after trigger -> ack")
         continues = False
     else:
@@ -466,7 +495,7 @@ def speech_continues_after_wake(
 
 
 def strip_wake_phrase(text: str) -> str:
-    """Quita 'Hey Kimmi' (y variantes) del inicio del transcript."""
+    """Remove 'Hey Kimmi' (and variants) from the start of the transcript."""
     cleaned = (text or "").strip()
     if not cleaned:
         return ""
@@ -480,9 +509,9 @@ def _apply_seed_audio_to_recording(
     frames: List[bytes],
     pre_roll: deque,
 ) -> Tuple[bool, int]:
-    """Incorpora audio previo al estado de grabación VAD.
+    """Feed earlier audio into the VAD recording state.
 
-    Devuelve (has_spoken, silent_chunks al final del seed).
+    Returns (has_spoken, silent_chunks at the end of the seed).
     """
     has_spoken = False
     silent_chunks = 0
@@ -510,9 +539,9 @@ def _apply_seed_audio_to_recording(
     return has_spoken, silent_chunks
 
 
-# --- REPRODUCCIÓN Y SÍNTESIS DE AUDIO ---
+# --- AUDIO PLAYBACK AND SYNTHESIS ---
 def _apply_fade_in(waveform: np.ndarray, sample_rate: int, fade_ms: int) -> np.ndarray:
-    """Fade-in lineal al inicio del primer chunk del turno."""
+    """Linear fade-in at the start of the turn's first chunk."""
     if fade_ms <= 0 or waveform.size == 0:
         return waveform
     n = min(len(waveform), int(sample_rate * (fade_ms / 1000.0)))
@@ -528,7 +557,7 @@ def _mic_chunk_is_user_speech(
     vad_threshold: float = BARGE_IN_VAD_THRESHOLD,
     min_rms: float = BARGE_IN_MIN_RMS,
 ) -> bool:
-    """Heurística anti-eco: VAD alto + energía suficiente.
+    """Anti-echo heuristic: high VAD + enough energy.
 
     Runs on the barge-in thread, so it uses its own Silero instance.
     """
@@ -584,9 +613,9 @@ EARCON = _build_earcon(DEFAULT_SAMPLE_RATE)
 
 
 def play_earcon() -> None:
-    """Acuse instantáneo al cortar el VAD, antes incluso de transcribir.
+    """Instant acknowledgement when the VAD cuts, even before transcribing.
 
-    notify=False: no es la respuesta, así que no debe contar como ttfa.
+    notify=False: it isn't the reply, so it must not count as ttfa.
     """
     if not EARCON_ENABLED or EARCON.size == 0:
         return
@@ -612,7 +641,7 @@ barge_in_monitor = BargeInMonitor(
 
 
 def take_barge_in_audio() -> Optional[bytes]:
-    """Consume el audio capturado en el último barge-in (o None)."""
+    """Take the audio captured in the last barge-in (or None)."""
     return barge_in_monitor.take_audio()
 
 
@@ -718,7 +747,7 @@ def clip_cache_for(loc: Locale) -> ClipCache:
 
 
 def fixed_phrases(loc: Locale) -> List[str]:
-    """Todo lo que Kimmi dice con texto fijo, o sea, lo cacheable."""
+    """Everything Kimmi says with fixed text, i.e. what can be cached."""
     phrases = [t.format(name=USER_NAME) for t in loc.wake_ack]
     phrases += list(loc.closing_ack)
     phrases += list(loc.filler)
@@ -761,7 +790,7 @@ def apply_locale_switch(code: str, reason: str) -> Locale:
     return loc
 
 
-# Evidence for auto language switch (tanda 5). Process-local; cleared on switch,
+# Evidence for auto language switch (batch 5). Process-local; cleared on switch,
 # on agreeing with the active locale, and when a conversation session ends.
 _pending_auto_lang: Optional[str] = None
 _pending_auto_count: int = 0
@@ -831,29 +860,29 @@ def maybe_auto_switch(target: Optional[str], prob: float, duration_sec: float) -
     return False
 
 
-# Un solo relleno por turno: si el camino de tools ya avisó, el chat no repite.
+# A single filler per turn: if the tools path already played one, chat doesn't repeat it.
 _filler_played = threading.Event()
 
 
 def _enqueue_filler(phrase: str) -> bool:
-    """Encola un relleno si de verdad hace falta. No imprime nada.
+    """Queue a filler if it is really needed. Prints nothing.
 
-    Silencio deliberado: desktop/bridge.py ingiere caracteres tras [Kimmi]:
-    hasta el primer salto de línea, y stream_ollama_to_tts ya dejó esa línea
-    abierta. Un print desde aquí congelaría la onda el resto de la respuesta.
+    Deliberately silent: desktop/bridge.py ingests characters after [Kimmi]:
+    up to the first newline, and stream_llm_to_tts already left that line
+    open. A print from here would freeze the wave for the rest of the reply.
 
-    Solo miramos audio *pendiente* del turno actual: ``has_emitted_audio``
-    sigue True tras turnos previos hasta el próximo ``begin_turn``, y bloquear
-    por eso dejaba el camino de tools en silencio ~decenas de segundos.
+    Only *pending* audio of the current turn is checked: ``has_emitted_audio``
+    stays True after previous turns until the next ``begin_turn``, and
+    blocking on it left the tools path silent for tens of seconds.
     """
     if not FILLER_ENABLED or _filler_played.is_set():
         return False
-    # Si aún hay cola de reproducción, el relleno caería detrás de la voz.
+    # If there is still playback queued, the filler would land behind the voice.
     if audio_sink.pending_seconds() > 0:
         return False
     clip = clip_cache_for(current_locale()).get(phrase)
     if clip is None:
-        # Caché fría / idioma recién cambiado: sintetizar en vivo una vez.
+        # Cold cache / language just switched: synthesize live once.
         try:
             clip = _synthesize_chunk(phrase.strip(), True)
         except Exception:  # noqa: BLE001
@@ -867,7 +896,7 @@ def _enqueue_filler(phrase: str) -> bool:
 
 
 def arm_filler() -> Optional[threading.Timer]:
-    """Programa el relleno para que suene solo si el turno tarda de más."""
+    """Schedule the filler so it only plays if the turn runs late."""
     if not FILLER_ENABLED or _filler_played.is_set():
         return None
     elapsed = perf.elapsed_ms() or 0
@@ -948,6 +977,69 @@ def publish_tool(
         print(f"[MQTT]: publish_tool_call failed ({exc})", flush=True)
 
 
+# --- LLM provider over MQTT and the fallback notice (ROADMAP_3 phase C) ------
+def publish_llm_state() -> None:
+    """kimmi/llm/state (retained): what the desktop tray and chat window show."""
+    state = llm_config.snapshot()
+    online = llm.fallback.claude_online()
+    state["online"] = online
+    # The provider that actually answers: local while Claude is down.
+    state["serving"] = "local" if state["active"] == "claude" and not online else state["active"]
+    try:
+        mqtt_bus.publish_llm_state(state)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[MQTT]: publish_llm_state failed ({exc})", flush=True)
+
+
+def _on_llm_set(payload: Dict[str, Any]) -> None:
+    """kimmi/llm/set {"active": "local"|"claude"} from the desktop tray (or mosquitto_pub)."""
+    target = str(payload.get("active") or "").strip().lower()
+    if target not in llm_config.PROVIDERS:
+        print(f"  [LLM]: ignoring kimmi/llm/set {payload!r}")
+        return
+    if target == "claude":
+        ready, reason = llm_config.claude_ready()
+        if not ready:
+            print(f"  [LLM]: can't switch to Claude ({reason})")
+            mqtt_bus.publish_notify("Kimmi", f"Claude unavailable: {reason}", level="warning")
+            publish_llm_state()  # puts the tray back on the real provider
+            return
+    if llm_config.set_active(target):
+        print(f"  [LLM]: switched to {target} (MQTT); chat={model_for('chat')}")
+    else:
+        publish_llm_state()
+
+
+def _on_llm_fallback(kind: str, detail: str) -> None:
+    """Claude failed and the call went local: say so once, before the reply."""
+    loc = current_locale()
+    phrase = loc.spoken["llm_refused" if kind == "refusal" else "llm_fallback"]
+    try:
+        mqtt_bus.publish_notify("Kimmi", phrase, level="warning")
+    except Exception:  # noqa: BLE001
+        pass
+    clip = clip_cache_for(loc).get(phrase)
+    if clip is None:
+        try:
+            clip = _synthesize_chunk(phrase, True)
+        except Exception:  # noqa: BLE001
+            clip = None
+    if clip is not None and getattr(clip, "size", 0):
+        # Queued like a filler: no print (it would break the [Kimmi]: line the
+        # desktop is reading), and it doesn't count as the reply's ttfa.
+        audio_sink.enqueue(clip, notify=False)
+
+
+def _on_llm_active_change(provider: str) -> None:
+    llm.fallback.reset()
+    publish_llm_state()
+
+
+llm_config.on_active_change(_on_llm_active_change)
+llm.fallback.on_change(lambda online: publish_llm_state())
+llm.fallback.set_notifier(_on_llm_fallback)
+
+
 def _tool_result_failed(result: str) -> bool:
     """Exceptions, and tools that answer with JSON like {"error": ...}."""
     if result.startswith(("Error de argumentos", "Error al ejecutar")):
@@ -960,10 +1052,10 @@ def _tool_result_failed(result: str) -> bool:
 
 
 def speak_text(text: str, allow_barge_in: bool = True) -> bool:
-    """Reproduce texto por TTS (bloqueante hasta que termina el audio).
+    """Speak text through TTS (blocks until the audio ends).
 
-    Devuelve True si hubo barge-in. El audio del usuario queda en
-    take_barge_in_audio() para no pedirle que repita.
+    Returns True if there was a barge-in. The user's audio is kept in
+    take_barge_in_audio() so they don't have to repeat themselves.
     """
     if not text or not text.strip():
         return False
@@ -972,7 +1064,7 @@ def speak_text(text: str, allow_barge_in: bool = True) -> bool:
     publish_pipeline("responding", text[:120])
     publish_tts(True)
     speech.begin_turn(allow_barge_in=allow_barge_in and BARGE_IN_ENABLED)
-    # Las frases fijas salen del caché: es un memcpy en vez de ~250 ms de Kokoro.
+    # Fixed phrases come from the cache: a memcpy instead of ~250 ms of Kokoro.
     try:
         clip = clip_cache_for(current_locale()).get(text)
         if clip is not None:
@@ -982,7 +1074,8 @@ def speak_text(text: str, allow_barge_in: bool = True) -> bool:
         barged = speech.end_turn()
     finally:
         publish_tts(False)
-    # Tras hablar, el mic capta el eco → no aceptar wake word un momento.
+    # After speaking, the mic picks up the echo → don't accept the wake word for a moment.
+
     suppress_wake_word(WAKE_COOLDOWN_SEC)
     return barged
 
@@ -991,14 +1084,14 @@ def speak_wake_ack():
     """Acuse inmediato tras la wake word; frase aleatoria."""
     template = random.choice(current_locale().wake_ack)
     ack = template.format(name=USER_NAME)
-    # Sin barge-in en el acuse corto (muy breve y fácil de confundir con eco).
+    # No barge-in on the short ack (very brief and easy to confuse with echo).
     speak_text(ack, allow_barge_in=False)
 
 
 def is_conversation_closing(text: str) -> bool:
-    """True si el usuario está cerrando el turno (gracias, listo, etc.).
+    """True if the user is closing the turn (thanks, that's all, etc.).
 
-    Si es True, NO se llama al LLM: solo un acuse breve, sin preguntas nuevas.
+    If True, the LLM is NOT called: just a brief ack, with no new questions.
     """
     cleaned = (text or "").strip()
     if not cleaned:
@@ -1006,7 +1099,7 @@ def is_conversation_closing(text: str) -> bool:
 
     loc = current_locale()
 
-    # Quitar signos de apertura/puntuación final para matching más robusto.
+    # Strip opening marks / final punctuation for more robust matching.
     normalized = cleaned.lower().strip()
     normalized = re.sub(r"^[¿¡\s]+", "", normalized)
     normalized = re.sub(r"[\s\.\!\?\,;:]+$", "", normalized)
@@ -1014,8 +1107,8 @@ def is_conversation_closing(text: str) -> bool:
     if loc.closing_re.match(cleaned) or loc.closing_re.match(normalized):
         return True
 
-    # Frases cortas que terminan en "gracias" o contienen despedida explícita.
-    # Límite de longitud: evita cerrar pedidos largos que solo mencionan "gracias".
+    # Short sentences ending in "thanks" or containing an explicit goodbye.
+    # Length limit: avoids closing long requests that merely mention "thanks".
     if len(normalized) <= 90 and loc.closing_soft_re.search(normalized):
         return True
 
@@ -1028,8 +1121,8 @@ def is_conversation_closing(text: str) -> bool:
     )
 
 
-# Verbos / dominio que suelen requerir tools. Conservador: si aparece, no
-# saltamos al modelo rápido sin tools.
+# Verbs / domains that usually need tools. Conservative: if one appears, we
+# don't jump to the fast model without tools.
 _TOOLISH_RE = re.compile(
     r"(?i)\b("
     r"open|launch|search|research|investigat\w*|compet\w*|analy[sz]\w*"
@@ -1048,11 +1141,11 @@ def looks_like_chat_only(
     text: str,
     history: Optional[List[Dict[str, Any]]] = None,
 ) -> bool:
-    """Heurística ligera: charla sin acción → no pagar el 14B+tools.
+    """Light heuristic: chat with no action → don't pay for the tools call.
 
-    No sustituye al intent router; solo evita el camino pesado cuando el
-    enunciado es claramente social / ack y el historial no espera un follow-up
-    de tool (p.ej. elección local/Claude/ChatGPT).
+    It doesn't replace the intent router; it only avoids the heavy path when
+    the utterance is clearly social / an ack and the history isn't waiting for
+    a tool follow-up (e.g. the local/Claude/ChatGPT choice).
     """
     cleaned = (text or "").strip()
     if not cleaned:
@@ -1070,9 +1163,9 @@ def looks_like_chat_only(
     if loc.rag_skip_re.match(cleaned) or loc.rag_skip_re.match(normalized):
         return True
 
-    # Frases cortas sin verbo de acción: small talk / ack residual.
+    # Short sentences without an action verb: small talk / residual ack.
     if len(normalized) <= 48 and not _TOOLISH_RE.search(normalized):
-        # Evitar mandar pedidos ambiguos cortos ("hazlo", "ahora") al chat-only.
+        # Avoid sending short ambiguous requests ("hazlo", "ahora") to chat-only.
         if re.search(r"(?i)\b(hazlo|do\s+it|go\s+ahead|now|ahora|ya)\b", normalized):
             return False
         return True
@@ -1080,7 +1173,7 @@ def looks_like_chat_only(
 
 
 def speak_closing_ack() -> str:
-    """Cierre breve; no pregunta si necesita algo más."""
+    """Brief closing; doesn't ask whether they need anything else."""
     ack = random.choice(current_locale().closing_ack)
     speak_text(ack, allow_barge_in=False)
     return ack
@@ -1143,7 +1236,7 @@ def drain_job_announcements(mic_stream) -> None:
         speak_text(loc.spoken["job_summary_more"], allow_barge_in=False)
 
 
-# --- CAPTURA Y TRANCRIPCIÓN ---
+# --- CAPTURE AND TRANSCRIPTION ---
 def take_partial_stt_stats() -> Optional[Dict[str, float]]:
     """Consume stats from the last partial-STT capture (or None)."""
     global _last_partial_stt_stats
@@ -1201,16 +1294,16 @@ def record_user_audio_vad(
     max_wait_for_speech_sec: Optional[float] = None,
     seed_audio: bytes = b"",
 ) -> bytes:
-    """Graba audio dinámicamente cortando al detectar silencio post-habla.
+    """Record audio dynamically, stopping when silence follows speech.
 
-    Descarta el silencio inicial y guarda un pre-roll corto para no cortar
-    el inicio de la primera palabra.
+    Discards the leading silence and keeps a short pre-roll so the start of
+    the first word isn't cut.
 
-    Si seed_audio está presente, se trata como audio ya capturado (p.ej. ring
-    buffer de la wake word) y se continúa hasta silencio.
+    If seed_audio is given, it is treated as audio already captured (e.g. the
+    wake word ring buffer) and recording continues until silence.
 
-    Si max_wait_for_speech_sec está definido y no hay voz en ese tiempo,
-    devuelve bytes vacíos (útil para cerrar sesión conversacional).
+    If max_wait_for_speech_sec is set and there is no speech within that time,
+    returns empty bytes (useful to close the conversational session).
     """
     if prompt:
         print(f"\n[Kimmi]: {prompt}")
@@ -1321,8 +1414,8 @@ def transcribe_audio(
         wf.writeframes(audio_bytes)
 
     wav_buffer.seek(0)
-    # No vad_filter: record_user_audio_vad ya recortó el audio con Silero,
-    # así que volver a correr VAD aquí sería trabajo duplicado.
+    # No vad_filter: record_user_audio_vad already trimmed the audio with Silero,
+    # so running the VAD again here would be duplicated work.
     segments_iter, _info = whisper_model.transcribe(
         wav_buffer,
         language=active.whisper_language,
@@ -1443,35 +1536,25 @@ def transcribe_for_turn(audio_bytes: bytes) -> Tuple[str, bool]:
 transcribe_with_locale_fallback = transcribe_for_turn
 
 
-def stream_ollama_to_tts(
-    messages,
-    model: str = FAST_MODEL,
-    tools=None,
-) -> str:
-    """Stream Ollama → TTS por chunks. Devuelve el texto completo.
+def stream_llm_to_tts(messages, model: str) -> str:
+    """Stream LLM → TTS in chunks. Returns the full text.
 
-    El print incremental del marker [Kimmi]: es contrato con desktop/bridge.py,
-    que lo consume carácter a carácter para animar la onda.
+    The incremental print after the [Kimmi]: marker is a contract with
+    desktop/bridge.py, which consumes it character by character to animate the wave.
     """
-    kwargs: Dict[str, Any] = {
-        "model": model,
-        "messages": messages,
-        "keep_alive": "24h",
-        "stream": True,
-        "options": dict(LLM_CHAT_OPTIONS),
-    }
-    if tools is not None:
-        kwargs["tools"] = tools
-
-    stream = ollama.chat(**kwargs)
+    chunks = llm.stream(
+        messages,
+        model=model,
+        temperature=LLM_CHAT_OPTIONS["temperature"],
+        max_tokens=LLM_CHAT_OPTIONS["num_predict"],
+        num_ctx=LLM_CHAT_OPTIONS["num_ctx"],
+        top_k=LLM_CHAT_OPTIONS["top_k"],
+    )
 
     print("[Kimmi]: ", end="", flush=True)
     full_text = ""
 
-    for chunk in stream:
-        content = chunk["message"].get("content") or ""
-        if not content:
-            continue
+    for content in chunks:
         perf.mark("llm_ttft")
         print(content, end="", flush=True)
         full_text += content
@@ -1494,10 +1577,10 @@ def _build_messages(
     user_text: str,
     memory_block: str = "",
 ) -> List[Dict[str, Any]]:
-    """Arma los mensajes dejando el prefijo estable entre turnos.
+    """Build the messages, keeping the prefix stable across turns.
 
-    El bloque de memoria va pegado al mensaje del usuario, no al system, para
-    que [system] + history sea byte-idéntico y el KV cache se reutilice.
+    The memory block is appended to the user message, not the system prompt,
+    so that [system] + history is byte-identical and the KV cache is reused.
     """
     max_msgs = HISTORY_MAX_TURNS * 2
     content = f"{user_text}\n\n{memory_block}" if memory_block else user_text
@@ -1509,7 +1592,7 @@ def _build_messages(
 
 
 def _confirm_action(stream, fn_name: str, fn_args: dict) -> bool:
-    """Pide confirmación por voz; True si el usuario acepta."""
+    """Ask for confirmation by voice; True if the user accepts."""
     prompt = confirmation_prompt(fn_name, fn_args)
     speak_text(prompt)
     audio_bytes = record_user_audio_vad(stream, prompt="Waiting for confirmation...")
@@ -1534,7 +1617,7 @@ def _chat_reply(messages: List[Dict[str, Any]], model: str) -> str:
     speech.begin_turn(allow_barge_in=BARGE_IN_ENABLED)
     filler_timer = arm_filler()
     try:
-        final = stream_ollama_to_tts(messages, model=model)
+        final = stream_llm_to_tts(messages, model=model)
     finally:
         if filler_timer is not None:
             filler_timer.cancel()
@@ -1549,31 +1632,32 @@ def _run_tools_turn(
     tools: List[dict],
     mic_stream,
 ) -> str:
-    """Una llamada con tools (modelo pesado) + confirmación + resumen."""
-    print(f"  [LLM]: using {LLM_MODEL} with tools...")
+    """One call with tools + confirmation + summary."""
+    tools_model = model_for("tools")
+    print(f"  [LLM]: using {tools_model} with tools...")
     # The tools call runs without streaming and only speaks at the end, so the
     # filler plays right away instead of waiting for the timer.
     _enqueue_filler(current_locale().filler_tools)
-    # Si el clip falló (caché fría), el timer de chat cubre el hueco cuando
-    # haya respuesta directa; mientras tanto rearmamos un timer corto.
+    # If the clip failed (cold cache), the chat timer covers the gap when there
+    # is a direct reply; meanwhile we re-arm a short timer.
     filler_timer = None
     if not _filler_played.is_set():
         filler_timer = arm_filler()
     try:
         response = request_tool_call(
-            messages, tools, LLM_MODEL, LLM_CHAT_OPTIONS["num_ctx"]
+            messages, tools, tools_model, LLM_CHAT_OPTIONS["num_ctx"]
         )
     finally:
         if filler_timer is not None:
             filler_timer.cancel()
 
-    tool_calls = response["message"].get("tool_calls") or []
+    tool_calls = response.tool_calls
     if not tool_calls:
-        direct = (response["message"].get("content") or "").strip()
+        direct = response.content.strip()
         if direct:
             speak_text(direct)
             return direct
-        return _chat_reply(messages, FAST_MODEL)
+        return _chat_reply(messages, model_for("chat"))
 
     if len(tool_calls) > 1:
         print(
@@ -1581,13 +1665,8 @@ def _run_tools_turn(
             "only the first one runs."
         )
     tool_call = tool_calls[0]
-    fn_name = tool_call["function"]["name"]
-    fn_args = tool_call["function"].get("arguments") or {}
-    if isinstance(fn_args, str):
-        try:
-            fn_args = json.loads(fn_args)
-        except json.JSONDecodeError:
-            fn_args = {}
+    fn_name = tool_call.name
+    fn_args = tool_call.arguments
 
     call_id = f"{_chat_turn_id}-{fn_name}-{time.monotonic_ns()}"
 
@@ -1626,12 +1705,44 @@ def _run_tools_turn(
     if fn_name == "remember_fact" and str(tool_result).startswith("Recuerdo guardado"):
         mark_memory_written_this_turn()
 
-    messages.append(response["message"])
+    messages.append(response.message())
     messages.append({
         "role": "tool",
         "content": _truncate(str(tool_result)),
     })
-    return _chat_reply(messages, LLM_MODEL)
+    # Same model as the tools call: the history now holds its tool call.
+    return _chat_reply(messages, tools_model)
+
+
+def speakable_model(model: str) -> str:
+    """A model id as TTS should say it: claude-opus-5-5 -> "Claude Opus 5.5"."""
+    if llm.is_claude(model):
+        parts = model.split("-")
+        family = parts[1].title() if len(parts) > 1 else ""
+        version = ".".join(p for p in parts[2:] if p.isdigit())
+        return " ".join(x for x in ("Claude", family, version) if x)
+    return model.replace(":", " ").replace("-", " ")
+
+
+def handle_llm_command(command: str) -> str:
+    """Provider switch or "which model?" by voice: deterministic, no LLM."""
+    loc = current_locale()
+    publish_intent("llm", reason=f"provider command: {command}")
+    if command == "status":
+        model = model_for("chat")
+        name = loc.spoken["llm_name_claude" if llm.is_claude(model) else "llm_name_local"]
+        reply = loc.spoken["llm_status"].format(provider=name, model=speakable_model(model))
+    elif command == "claude" and not llm_config.claude_ready()[0]:
+        print(f"  [LLM]: can't switch to Claude ({llm_config.claude_ready()[1]})")
+        reply = loc.spoken["llm_claude_unavailable"]
+    elif llm_config.active() == command:
+        reply = loc.spoken[f"llm_already_{command}"]
+    else:
+        llm_config.set_active(command)
+        print(f"  [LLM]: switched to {command} (voice); chat={model_for('chat')}")
+        reply = loc.spoken[f"llm_switched_{command}"]
+    speak_text(reply)
+    return reply
 
 
 def handle_user_turn(
@@ -1640,8 +1751,8 @@ def handle_user_turn(
     mic_stream,
 ) -> str:
     """
-    Pipeline: cierre rápido | (opcional intent) | chat o tools.
-    Devuelve el texto final del asistente para el historial.
+    Pipeline: quick closing | (optional intent) | chat or tools.
+    Returns the assistant's final text for the history.
     """
     _filler_played.clear()
     reset_memory_written_this_turn()
@@ -1662,13 +1773,18 @@ def handle_user_turn(
         speak_text(ack)
         return ack
 
-    # Cierre conversacional: no LLM, no "¿necesitas algo más?"
+    # Provider switch ("use Claude", "switch to local") or "which model?": no LLM.
+    llm_command = match_llm_command(user_text)
+    if llm_command is not None:
+        return handle_llm_command(llm_command)
+
+    # Conversational closing: no LLM, no "anything else?"
     if is_conversation_closing(user_text):
         print("  [Closing]: goodbye/thanks detected")
         publish_intent("closing", reason="goodbye/thanks detected")
         return speak_closing_ack()
 
-    # RAG: recuperar recuerdos relevantes antes de llamar al LLM.
+    # RAG: retrieve relevant memories before calling the LLM.
     retrieved_context = ""
     with perf.span("rag"):
         try:
@@ -1680,7 +1796,7 @@ def handle_user_turn(
 
     memory_block = format_memory_block(retrieved_context)
 
-    # Si el asistente ofreció recordar y el usuario confirma, forzar remember_fact.
+    # If the assistant offered to remember and the user confirms, force remember_fact.
     force_memory = ENABLE_TOOLS and should_force_memory_save(user_text, history)
     effective_user_text = user_text
     if force_memory:
@@ -1695,18 +1811,18 @@ def handle_user_turn(
 
     messages = _build_messages(history, effective_user_text, memory_block)
 
-    # --- Modo rápido (sin router de intents) ---
+    # --- Fast mode (no intent router) ---
     if not ENABLE_INTENT_ROUTER:
         if ENABLE_TOOLS:
             if force_memory:
                 subset = tools_for_intent("memory", tools_schema)
                 return _run_tools_turn(messages, subset or tools_schema, mic_stream)
-            # Charla clara → 3B sin tools (evita ~50s del 14B "with tools").
+            # Plain chat → model without tools (avoids the slow "with tools" call).
             if looks_like_chat_only(effective_user_text, history):
                 print("  [LLM]: chat-only heuristic → fast model, no tools")
-                return _chat_reply(messages, FAST_MODEL)
+                return _chat_reply(messages, model_for("chat"))
             return _run_tools_turn(messages, tools_schema, mic_stream)
-        return _chat_reply(messages, FAST_MODEL)
+        return _chat_reply(messages, model_for("chat"))
 
     # --- Modo con router de intents ---
     if force_memory:
@@ -1719,12 +1835,13 @@ def handle_user_turn(
     if looks_like_small_talk(effective_user_text, history):
         print("  [Intent]: small talk → fast model, no classifier")
         publish_intent("chat", reason="small talk shortcut (no classifier)")
-        return _chat_reply(messages, FAST_MODEL)
+        return _chat_reply(messages, model_for("chat"))
 
-    print(f"  [Intent]: classifying with {FAST_MODEL}...")
+    router_model = model_for("router")
+    print(f"  [Intent]: classifying with {router_model}...")
     intent_result = classify_intent(
         effective_user_text,
-        model=FAST_MODEL,
+        model=router_model,
         recent_context=history,
     )
     print(
@@ -1737,25 +1854,25 @@ def handle_user_turn(
     # fixed sentence. It sees the context, and can ask for clarification itself.
     low_confidence = intent_result.confidence < INTENT_CONFIDENCE_THRESHOLD
     if intent_result.intent == "clarify" or low_confidence:
-        print("  [Intent]: unclear → fast model, no tools")
-        return _chat_reply(messages, FAST_MODEL)
+        print("  [Intent]: unclear → chat model, no tools")
+        return _chat_reply(messages, model_for("chat"))
 
     use_tools = ENABLE_TOOLS and intent_result.should_use_tools
     if not use_tools:
-        return _chat_reply(messages, FAST_MODEL)
+        return _chat_reply(messages, model_for("chat"))
 
     subset = tools_for_intent(intent_result.intent, tools_schema)
     if not subset:
-        return _chat_reply(messages, FAST_MODEL)
+        return _chat_reply(messages, model_for("chat"))
     return _run_tools_turn(messages, subset, mic_stream)
 
 
 def _prepare_listen(mic_stream) -> None:
-    """Anti-eco antes de volver a grabar (flush + pausa corta).
+    """Anti-echo before recording again (flush + short pause).
 
-    En sesión activa el wake word no se usa, así que aquí solo interesa el eco
-    residual del altavoz: esperar el cooldown completo del wake word metía más
-    de un segundo de tiempo muerto antes de cada turno de seguimiento.
+    In an active session the wake word isn't used, so only the speaker's
+    residual echo matters here: waiting for the full wake word cooldown added
+    more than a second of dead time before every follow-up turn.
     """
     flush_mic_stream(mic_stream)
     reset_wake_word_model()
@@ -1773,10 +1890,10 @@ def run_conversation_session(
     initial_audio: Optional[bytes] = None,
     strip_wake_on_first_turn: bool = False,
 ) -> None:
-    """Tras la wake word: varios turnos seguidos hasta cierre o silencio.
+    """After the wake word: several turns in a row until a closing or silence.
 
-    initial_audio: primer turno ya capturado (comando pegado a la wake word).
-    strip_wake_on_first_turn: quitar 'Hey Kimmi' del transcript del 1er turno.
+    initial_audio: first turn already captured (command attached to the wake word).
+    strip_wake_on_first_turn: remove 'Hey Kimmi' from the first turn's transcript.
     """
     first_turn = True
     pending_audio: Optional[bytes] = initial_audio
@@ -1812,8 +1929,8 @@ def run_conversation_session(
                     print("  [Session]: silence -> conversation over")
                 break
 
-            # El turno arranca cuando el usuario deja de hablar: todo lo que venga
-            # después es latencia que él percibe.
+            # The turn starts when the user stops talking: everything after
+            # that is latency they perceive.
             publish_pipeline("processing", "stt")
             perf.start_turn()
             play_earcon()
@@ -1826,7 +1943,7 @@ def run_conversation_session(
                     print(f"  [Wake]: cleaned transcript {user_text!r} -> {stripped!r}")
                 user_text = stripped
                 if strip_wake_on_first_turn and not user_text.strip():
-                    # Solo wake word en el audio sembrado → acuse y escuchar de verdad.
+                    # Only the wake word in the seeded audio → ack and really listen.
                     print("  [Wake]: only the wake phrase after strip -> ack + listen")
                     speak_wake_ack()
                     strip_wake_on_first_turn = False
@@ -1853,7 +1970,7 @@ def run_conversation_session(
 
             closing = is_conversation_closing(user_text)
             lang_switch = match_language_switch(user_text) is not None
-            # Limpia captura previa por si acaso; speak_text/_chat_reply la rellenan.
+            # Clear any previous capture just in case; speak_text/_chat_reply fill it.
             take_barge_in_audio()
             start_chat_turn(user_text)
             assistant_text = handle_user_turn(
@@ -1877,7 +1994,7 @@ def run_conversation_session(
             schedule_soft_memory(
                 user_text,
                 assistant_text,
-                model=FAST_MODEL,
+                model=model_for("memory_extract"),
                 skip=closing or lang_switch,
             )
 
@@ -1885,7 +2002,7 @@ def run_conversation_session(
                 print("  [Session]: closing detected")
                 break
 
-            # Si el usuario interrumpió, procesar lo que dijo sin pedirle que repita.
+            # If the user interrupted, process what they said without asking them to repeat.
             barge_audio = take_barge_in_audio()
             if barge_audio:
                 pending_audio = barge_audio
@@ -1929,32 +2046,23 @@ def warmup() -> None:
     """Pay the one-off costs at boot instead of on the user's first turn.
 
     Covers the Ollama model load, the embedding model, Kokoro's first ONNX run
-    (which also initializes espeak) and Whisper's CUDA allocation.
+    (which also initializes espeak) and Whisper's first allocation (CUDA or CPU).
     """
     print("Warming up models...")
     loc = current_locale()
 
-    try:
-        ollama.chat(
-            model=FAST_MODEL,
-            messages=[{"role": "user", "content": "hi"}],
-            keep_alive="24h",
-            options={"num_predict": 1, "num_ctx": LLM_CHAT_OPTIONS["num_ctx"]},
-        )
-    except Exception as exc:  # noqa: BLE001
-        print(f"  [Warmup]: Ollama {FAST_MODEL} did not answer ({exc})")
-
-    # Skip when both roles use the same model: it is already loaded.
-    if ENABLE_TOOLS and LLM_MODEL != FAST_MODEL:
+    # Every model a voice turn may use, once each (roles often share one).
+    # A Claude model has nothing to load: warmup only checks the key and the id.
+    roles = ["chat", "router", "memory_extract"] + (["tools", "followup"] if ENABLE_TOOLS else [])
+    warm_models = dict.fromkeys(model_for(role) for role in roles)
+    if llm_config.active() == "claude":
+        # The fallback target: keep it loaded so a Claude outage isn't slow too.
+        warm_models.update(dict.fromkeys(llm_config.local_model_for(r) for r in ("chat", "tools")))
+    for model in warm_models:
         try:
-            ollama.chat(
-                model=LLM_MODEL,
-                messages=[{"role": "user", "content": "hi"}],
-                keep_alive="24h",
-                options={"num_predict": 1, "num_ctx": LLM_CHAT_OPTIONS["num_ctx"]},
-            )
+            llm.warmup(model, num_ctx=LLM_CHAT_OPTIONS["num_ctx"])
         except Exception as exc:  # noqa: BLE001
-            print(f"  [Warmup]: Ollama {LLM_MODEL} did not answer ({exc})")
+            print(f"  [Warmup]: LLM {model} did not answer ({exc})")
 
     try:
         memory_db.warmup()
@@ -1972,8 +2080,9 @@ def warmup() -> None:
         except Exception as exc:  # noqa: BLE001
             print(f"  [Warmup]: Kokoro failed ({exc})")
 
-    # Después de Kokoro: la primera síntesis es la que inicializa espeak.
-    # Solo el locale activo; la tanda 4 cebará el segundo si hace falta.
+    # After Kokoro: the first synthesis is the one that initializes espeak.
+    # Only the active locale; the other one is primed on a language switch.
+
     try:
         started = time.monotonic()
         reused, synthesized = clip_cache_for(loc).prime(fixed_phrases(loc))
@@ -1999,8 +2108,16 @@ def warmup() -> None:
 
 
 def main():
+    mqtt_bus.subscribe("llm/set", _on_llm_set)
     mqtt_bus.start()
     publish_pipeline("starting", "engine boot")
+    publish_llm_state()
+    ready, reason = llm_config.claude_ready()
+    if llm_config.active() == "claude" and not ready:
+        # Start local for this run (the saved choice stays) and warn once.
+        print(f"  [LLM]: Claude is the active provider but {reason}; starting local")
+        llm_config.set_active("local", persist=False)
+        mqtt_bus.publish_notify("Kimmi", f"Claude unavailable ({reason}); using local", level="warning")
 
     mic_stream = audio.open(
         format=FORMAT,
@@ -2027,7 +2144,8 @@ def main():
             level="info",
         )
     print(
-        f"Fast: {FAST_MODEL} | Heavy: {LLM_MODEL} | User: {USER_NAME}"
+        f"LLM: {llm_config.active()} ({llm_config.ACTIVE_SOURCE}) | chat: {model_for('chat')} | "
+        f"tools: {model_for('tools')} | router: {model_for('router')} | User: {USER_NAME}"
     )
     print(
         f"Flags: INTENT_ROUTER={ENABLE_INTENT_ROUTER} | TOOLS={ENABLE_TOOLS} | "
@@ -2076,7 +2194,7 @@ def main():
                     strip_wake_on_first_turn=strip_wake,
                 )
 
-                # Anti-eco antes de volver a escuchar wake word.
+                # Anti-echo before listening for the wake word again.
                 flush_mic_stream(mic_stream)
                 reset_wake_word_model()
                 suppress_wake_word(WAKE_COOLDOWN_SEC)

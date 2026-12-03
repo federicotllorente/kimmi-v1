@@ -9,3 +9,7 @@ memory/*
 # TTS
 kokoro/
 piper/
+
+# LLM settings and secrets (see llm.example.toml)
+.env
+llm.toml

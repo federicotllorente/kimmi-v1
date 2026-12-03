@@ -4,7 +4,7 @@ from tools.sandbox import is_allowed_text_file, resolve_safe_path
 
 
 def read_directory_files(directory_path: str, allowed_root: str) -> str:
-    """Lee el texto de los archivos dentro de una carpeta, limitada a allowed_root."""
+    """Read the text of the files inside a folder, limited to allowed_root."""
     safe_path, error = resolve_safe_path(directory_path, allowed_root)
     if error:
         return error
@@ -18,7 +18,7 @@ def read_directory_files(directory_path: str, allowed_root: str) -> str:
     output = []
     for filename in os.listdir(safe_path):
         filepath = os.path.join(safe_path, filename)
-        # Revalidar cada archivo por si hubiera symlinks que salgan del sandbox.
+        # Revalidate each file in case there are symlinks leading out of the sandbox.
         file_safe, file_error = resolve_safe_path(filepath, allowed_root)
         if file_error or file_safe is None:
             continue

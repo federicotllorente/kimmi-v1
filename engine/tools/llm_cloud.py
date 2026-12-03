@@ -27,59 +27,39 @@ def fast_model() -> str:
 
 
 def ollama_chat(model: str, prompt: str, num_predict: int = 600) -> str:
+    """Local model through the llm layer. Empty string on any error."""
     try:
-        import ollama
-    except ImportError:
-        return ""
-    try:
-        resp = ollama.chat(
+        import llm
+
+        resp = llm.chat(
+            [{"role": "user", "content": prompt}],
             model=model,
-            messages=[{"role": "user", "content": prompt}],
-            keep_alive="24h",
-            options={"num_predict": num_predict},
+            max_tokens=num_predict,
         )
-        content = (
-            resp.get("message", {}).get("content", "") if isinstance(resp, dict) else ""
-        )
-        if not content:
-            content = getattr(getattr(resp, "message", None), "content", "") or ""
-        return str(content).strip()
+        return resp.content.strip()
     except Exception:  # noqa: BLE001
         return ""
 
 
 def claude_chat(prompt: str, max_tokens: int = 1200) -> str:
-    key = (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
-    if not key:
+    """Claude through the llm layer (official SDK). Empty string on any error.
+
+    Model: KIMMI_CLAUDE_MODEL (default in llm/config.py).
+    """
+    if not (os.environ.get("ANTHROPIC_API_KEY") or "").strip():
         return ""
-    body = json.dumps(
-        {
-            "model": os.environ.get("KIMMI_CLAUDE_MODEL") or "claude-sonnet-4-20250514",
-            "max_tokens": max_tokens,
-            "messages": [{"role": "user", "content": prompt}],
-        }
-    ).encode("utf-8")
-    req = Request(
-        "https://api.anthropic.com/v1/messages",
-        data=body,
-        headers={
-            "Content-Type": "application/json",
-            "x-api-key": key,
-            "anthropic-version": "2023-06-01",
-        },
-        method="POST",
-    )
     try:
-        with urlopen(req, timeout=CLOUD_TIMEOUT_SEC) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
-        parts = data.get("content") or []
-        texts = [
-            str(p.get("text") or "")
-            for p in parts
-            if isinstance(p, dict) and p.get("type") == "text"
-        ]
-        return "\n".join(t for t in texts if t).strip()
-    except (HTTPError, URLError, TimeoutError, json.JSONDecodeError, OSError):
+        import llm
+
+        resp = llm.chat(
+            [{"role": "user", "content": prompt}],
+            model=llm.config.CLAUDE_MODEL,
+            max_tokens=max_tokens,
+            fallback_to_local=False,
+        )
+        return resp.content.strip()
+    except Exception as exc:  # noqa: BLE001
+        print(f"  [Cloud]: Claude failed ({exc})")
         return ""
 
 

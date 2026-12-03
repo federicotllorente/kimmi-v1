@@ -1,8 +1,8 @@
-"""Evalúa código Python restringido (cálculos, conversiones, lógica rápida).
+"""Evaluate restricted Python code (calculations, conversions, quick logic).
 
-Ejecuta en subproceso con timeout. Sesión de variables JSON-serializables con TTL.
-Ejemplos: (c*9/5)+32  # °C→°F;  1024**3  # bytes.
-Requiere: stdlib (usa el mismo intérprete `sys.executable`).
+Runs in a subprocess with a timeout. Session of JSON-serializable variables with a TTL.
+Examples: (c*9/5)+32  # °C→°F;  1024**3  # bytes.
+Requires: stdlib (uses the same interpreter, `sys.executable`).
 """
 from __future__ import annotations
 
@@ -71,7 +71,7 @@ _SESSION_TS: float = 0.0
 
 
 def exec_python_repl(code: str, reset_session: bool = False) -> str:
-    """Ejecuta código Python seguro y devuelve stdout/stderr truncado."""
+    """Run safe Python code and return truncated stdout/stderr."""
     global _SESSION, _SESSION_TS
 
     if reset_session:
@@ -156,7 +156,7 @@ def exec_python_repl(code: str, reset_session: bool = False) -> str:
     out = (completed.stdout or "").strip()
     err = (completed.stderr or "").strip()
 
-    # Extraer sesión serializada
+    # Extract the serialized session
     out_lines = out.splitlines() if out else []
     cleaned = []
     for line in out_lines:
@@ -184,7 +184,7 @@ def exec_python_repl(code: str, reset_session: bool = False) -> str:
 
 
 def _build_runner_script(user_code: str, session: Dict[str, Any]) -> str:
-    """Envuelve el código del usuario en un namespace mínimo con prints del último expr."""
+    """Wrap the user's code in a minimal namespace that prints the last expression."""
     try:
         tree = ast.parse(user_code, mode="exec")
         if tree.body and isinstance(tree.body[-1], ast.Expr):

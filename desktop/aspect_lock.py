@@ -1,13 +1,18 @@
-"""Keep a window's proportions while the user resizes it (Windows only).
+"""Keep a window's proportions while the user resizes it.
 
-While an edge is dragged, Windows sends WM_SIZING with the rectangle the
-window is about to take. Fixing that rectangle in place keeps the inner
+Windows: while an edge is dragged, Windows sends WM_SIZING with the rectangle
+the window is about to take. Fixing that rectangle in place keeps the inner
 (client) area at a fixed width/height ratio, so the content scales without
 being squashed. The same idea is used in robot-vision/aspect_window.py.
+
+macOS: NSWindow does it natively through ``contentAspectRatio``, set once
+through the Objective-C runtime with ctypes (no pyobjc needed); see
+``lock_aspect_macos``.
 """
 from __future__ import annotations
 
 import ctypes
+import ctypes.util
 import sys
 from ctypes import wintypes
 
@@ -74,3 +79,52 @@ def handle_sizing(message_address: int, aspect: float, min_width: int) -> bool:
         rect.bottom = rect.top + inner_h + border_h
 
     return True
+
+
+class _NSSize(ctypes.Structure):
+    _fields_ = [("width", ctypes.c_double), ("height", ctypes.c_double)]
+
+
+def lock_aspect_macos(widget, aspect: float) -> bool:
+    """Set NSWindow.contentAspectRatio for a shown top-level QWidget.
+
+    On macOS, QWidget.winId() is the NSView; its window is the NSWindow that
+    the user resizes. True if the ratio was set.
+    """
+    if sys.platform != "darwin":
+        return False
+    path = ctypes.util.find_library("objc")
+    if not path:
+        return False
+    objc = ctypes.cdll.LoadLibrary(path)
+    objc.sel_registerName.restype = ctypes.c_void_p
+    objc.sel_registerName.argtypes = [ctypes.c_char_p]
+    address = ctypes.cast(objc.objc_msgSend, ctypes.c_void_p).value
+
+    # objc_msgSend takes the method's own signature, so one prototype per use
+    get_object = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(address)
+    set_size = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, _NSSize)(address)
+
+    view = int(widget.winId())
+    window = get_object(view, objc.sel_registerName(b"window")) if view else None
+    if not window:
+        return False
+    set_size(window, objc.sel_registerName(b"setContentAspectRatio:"), _NSSize(aspect, 1.0))
+    return True
+
+
+def content_aspect_ratio_macos(widget) -> tuple[float, float] | None:
+    """The NSWindow's contentAspectRatio (for checks), or None."""
+    if sys.platform != "darwin":
+        return None
+    objc = ctypes.cdll.LoadLibrary(ctypes.util.find_library("objc"))
+    objc.sel_registerName.restype = ctypes.c_void_p
+    objc.sel_registerName.argtypes = [ctypes.c_char_p]
+    address = ctypes.cast(objc.objc_msgSend, ctypes.c_void_p).value
+    get_object = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(address)
+    get_size = ctypes.CFUNCTYPE(_NSSize, ctypes.c_void_p, ctypes.c_void_p)(address)
+    window = get_object(int(widget.winId()), objc.sel_registerName(b"window"))
+    if not window:
+        return None
+    size = get_size(window, objc.sel_registerName(b"contentAspectRatio"))
+    return size.width, size.height

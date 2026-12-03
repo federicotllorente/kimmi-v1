@@ -1,0 +1,26 @@
+# Kimmi's LLM selection. Copy to llm.toml (gitignored) and edit.
+# Environment variables win over this file: KIMMI_LLM_ACTIVE, KIMMI_LLM_<ROLE>_MODEL.
+# The API key never goes here: set ANTHROPIC_API_KEY in the environment or in
+# engine/.env (gitignored).
+
+# Provider of the hot roles (chat, tools, summarize) at startup: "local" or "claude".
+# A switch by voice, tray or MQTT is saved and wins over this value on the next start.
+active = "local"
+
+[local]
+chat = "qwen2.5:7b"
+tools = "qwen2.5:7b"
+# summarize = "qwen2.5:7b"     # defaults to chat
+
+[claude]
+chat = "claude-opus-5-5"
+tools = "claude-opus-5-5"
+effort = "low"                 # voice: favor latency ("low" / "medium" / "high")
+
+# Short, frequent calls that don't follow the switch.
+# Each value: "local", "claude", "active" (follow the switch) or a model id.
+[roles]
+router = "local"
+followup = "local"
+memory_extract = "local"
+translate = "local"

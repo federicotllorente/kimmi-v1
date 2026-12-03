@@ -127,9 +127,12 @@ def gpu_memory_used_mb() -> int:
 def evaluate(size: str, clips) -> Tuple[float, float, int]:
     from faster_whisper import WhisperModel
 
+    import device
+
     before = gpu_memory_used_mb()
-    model = WhisperModel(size, device="cuda", compute_type="float16")
-    # Warm-up: the first call pays CUDA initialization
+    stt_device, compute_type = device.stt_device()
+    model = WhisperModel(size, device=stt_device, compute_type=compute_type)
+    # Warm-up: the first call pays CUDA (or CPU) initialization
     list(model.transcribe(np.zeros(SAMPLE_RATE, dtype=np.float32), language="en")[0])
     vram = gpu_memory_used_mb() - before
 

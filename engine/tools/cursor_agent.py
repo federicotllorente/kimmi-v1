@@ -14,10 +14,10 @@ def run_cursor_agent(
     api_key: Optional[str] = None,
     brief: bool = True,
 ) -> str:
-    """Ejecuta un agente Cursor local one-shot (Agent.prompt) y devuelve un resumen.
+    """Run a one-shot local Cursor agent (Agent.prompt) and return a summary.
 
-    Requiere: pip install cursor-sdk y CURSOR_API_KEY en el entorno.
-    brief=True trunca más agresivo (~800) para TTS.
+    Requires: pip install cursor-sdk and CURSOR_API_KEY in the environment.
+    brief=True truncates more aggressively (~800) for TTS.
     """
     if not prompt or not prompt.strip():
         return "Debes indicar un prompt para el agente de Cursor."
